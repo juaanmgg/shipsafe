@@ -2,9 +2,7 @@ import { existsSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { Command, CommanderError, Option } from 'commander';
 import { TOOL_NAME, VERSION } from './meta.js';
-
-export const LANGS = ['en', 'es'] as const;
-export type Lang = (typeof LANGS)[number];
+import { LANGS, type Lang } from './types.js';
 
 export interface CliOptions {
   path: string;

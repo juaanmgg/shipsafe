@@ -1,0 +1,96 @@
+import { readFile, stat } from 'node:fs/promises';
+import { join, posix } from 'node:path';
+import fg from 'fast-glob';
+import ignore, { type Ignore } from 'ignore';
+import type { SourceFile } from './types.js';
+
+/** Always skipped, even without a .gitignore. */
+const ALWAYS_IGNORED = ['**/node_modules/**', '**/.git/**'];
+
+export const MAX_FILE_SIZE = 1024 * 1024; // 1 MB
+
+const BINARY_EXTENSIONS = new Set([
+  'png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'ico', 'bmp', 'tiff', 'psd',
+  'mp3', 'mp4', 'mov', 'avi', 'webm', 'wav', 'ogg', 'flac',
+  'woff', 'woff2', 'ttf', 'otf', 'eot',
+  'zip', 'gz', 'tgz', 'bz2', 'xz', '7z', 'rar', 'tar',
+  'pdf', 'exe', 'dll', 'so', 'dylib', 'bin', 'wasm', 'class', 'jar',
+  'sqlite', 'db', 'lockb',
+]); // prettier-ignore
+
+export type SkipReason = 'binary' | 'too-large';
+
+export interface WalkResult {
+  files: SourceFile[];
+  skipped: { path: string; reason: SkipReason }[];
+}
+
+interface GitignoreScope {
+  dir: string; // relative dir ("" for root), posix
+  ig: Ignore;
+}
+
+function isIgnored(path: string, scopes: GitignoreScope[]): boolean {
+  for (const { dir, ig } of scopes) {
+    if (dir === '' || path.startsWith(`${dir}/`)) {
+      const rel = dir === '' ? path : path.slice(dir.length + 1);
+      if (ig.ignores(rel)) return true;
+    }
+  }
+  return false;
+}
+
+function looksBinary(buf: Buffer): boolean {
+  const end = Math.min(buf.length, 8000);
+  for (let i = 0; i < end; i++) {
+    if (buf[i] === 0) return true;
+  }
+  return false;
+}
+
+/**
+ * Lists the project's files, honouring every .gitignore in the tree and skipping
+ * node_modules, .git, binary files and files larger than 1 MB.
+ */
+export async function walk(root: string): Promise<WalkResult> {
+  const entries = await fg('**/*', {
+    cwd: root,
+    dot: true,
+    onlyFiles: true,
+    followSymbolicLinks: false,
+    ignore: ALWAYS_IGNORED,
+  });
+  entries.sort();
+
+  const scopes: GitignoreScope[] = [];
+  for (const entry of entries) {
+    if (posix.basename(entry) !== '.gitignore') continue;
+    const dir = posix.dirname(entry);
+    const rules = await readFile(join(root, entry), 'utf8');
+    scopes.push({ dir: dir === '.' ? '' : dir, ig: ignore().add(rules) });
+  }
+
+  const result: WalkResult = { files: [], skipped: [] };
+  for (const path of entries) {
+    if (isIgnored(path, scopes)) continue;
+
+    const ext = posix.extname(path).slice(1).toLowerCase();
+    if (BINARY_EXTENSIONS.has(ext)) {
+      result.skipped.push({ path, reason: 'binary' });
+      continue;
+    }
+    const abs = join(root, path);
+    if ((await stat(abs)).size > MAX_FILE_SIZE) {
+      result.skipped.push({ path, reason: 'too-large' });
+      continue;
+    }
+    const buf = await readFile(abs);
+    if (looksBinary(buf)) {
+      result.skipped.push({ path, reason: 'binary' });
+      continue;
+    }
+    const content = buf.toString('utf8');
+    result.files.push({ path, content, lines: content.split(/\r?\n/) });
+  }
+  return result;
+}

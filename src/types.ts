@@ -1,0 +1,67 @@
+export type Severity = 'critical' | 'high' | 'medium' | 'low';
+export const SEVERITIES: readonly Severity[] = ['critical', 'high', 'medium', 'low'];
+
+export type Category = 'secrets' | 'frontend' | 'supabase' | 'firebase' | 'build' | 'code';
+
+export const LANGS = ['en', 'es'] as const;
+export type Lang = (typeof LANGS)[number];
+
+export interface SourceFile {
+  /** Path relative to the scanned root, always with "/" separators. */
+  path: string;
+  content: string;
+  lines: string[];
+}
+
+export interface RuleContext {
+  /** Absolute path of the scanned folder. */
+  root: string;
+  /** Files accepted by the rule's `appliesTo`. */
+  files: SourceFile[];
+  /** Every scanned file, for rules that need a project-wide view. */
+  allFiles: SourceFile[];
+}
+
+export interface Finding {
+  ruleId: string;
+  file: string;
+  /** 1-based line number. */
+  line: number;
+  column?: number;
+  /** Short excerpt shown to the user. MUST already be masked if it contains a secret. */
+  evidence?: string;
+  /** Extra values for the texts, e.g. { provider: 'OpenAI' } or { table: 'todos' }. */
+  details?: Record<string, string>;
+}
+
+/** Something a rule could not verify (e.g. no SQL migrations to check RLS). */
+export interface CoverageNote {
+  ruleId: string;
+  /** Key into the rule's `coverageText`. */
+  key: string;
+}
+
+export interface RuleResult {
+  findings: Finding[];
+  coverage?: CoverageNote[];
+}
+
+export interface RuleText {
+  title: string;
+  /** What is wrong and why it matters, in plain language. */
+  explain: string;
+  /** How to fix it. */
+  fix: string;
+  /** Ready-to-paste prompt for Claude/Lovable. Must never contain an unmasked secret. */
+  fixPrompt: (finding: Finding) => string;
+}
+
+export interface Rule {
+  id: string;
+  severity: Severity;
+  category: Category;
+  appliesTo: (file: SourceFile) => boolean;
+  check: (ctx: RuleContext) => RuleResult;
+  text: Record<Lang, RuleText>;
+  coverageText?: Record<Lang, Record<string, string>>;
+}

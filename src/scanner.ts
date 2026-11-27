@@ -1,0 +1,43 @@
+import { resolve } from 'node:path';
+import type { CoverageNote, Finding, Rule, Severity } from './types.js';
+import { SEVERITIES } from './types.js';
+import { walk, type WalkResult } from './walker.js';
+import { rules as defaultRules } from './rules/index.js';
+
+export interface ScanFinding extends Finding {
+  severity: Severity;
+}
+
+export interface ScanResult {
+  root: string;
+  filesScanned: number;
+  skipped: WalkResult['skipped'];
+  findings: ScanFinding[];
+  coverage: CoverageNote[];
+  rules: Rule[];
+}
+
+const severityRank = (s: Severity) => SEVERITIES.indexOf(s);
+
+export async function scan(path: string, rules: Rule[] = defaultRules): Promise<ScanResult> {
+  const root = resolve(path);
+  const { files, skipped } = await walk(root);
+
+  const findings: ScanFinding[] = [];
+  const coverage: CoverageNote[] = [];
+  for (const rule of rules) {
+    const result = rule.check({ root, files: files.filter(rule.appliesTo), allFiles: files });
+    for (const f of result.findings) findings.push({ ...f, severity: rule.severity });
+    coverage.push(...(result.coverage ?? []));
+  }
+
+  findings.sort(
+    (a, b) =>
+      severityRank(a.severity) - severityRank(b.severity) ||
+      a.ruleId.localeCompare(b.ruleId) ||
+      a.file.localeCompare(b.file) ||
+      a.line - b.line,
+  );
+
+  return { root, filesScanned: files.length, skipped, findings, coverage, rules };
+}
