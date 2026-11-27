@@ -1,0 +1,206 @@
+import { describe, expect, it } from 'vitest';
+import { supa002 } from '../../src/rules/supabase/supa-002-tables-without-rls.js';
+import { prepareSql } from '../../src/rules/supabase/sql.js';
+import { scan } from '../../src/scanner.js';
+import { runRule } from '../helpers/source.js';
+
+const M1 = 'supabase/migrations/20240101000000_init.sql';
+const M2 = 'supabase/migrations/20240102000000_more.sql';
+
+const tablesWithoutRls = (files: Record<string, string>) =>
+  runRule(supa002, files).findings.map((f) => `${f.details?.table} ${f.file}:${f.line}`);
+
+describe('SUPA-002 positives', () => {
+  it('reports a table created without RLS, at the create table line', () => {
+    expect(tablesWithoutRls({ [M1]: '-- todos\n\ncreate table todos (id int);' })).toEqual([
+      `public.todos ${M1}:3`,
+    ]);
+  });
+
+  it('reports only the tables missing RLS', () => {
+    const sql = `
+      create table public.a (id int);
+      create table public.b (id int);
+      alter table public.a enable row level security;`;
+    expect(tablesWithoutRls({ [M1]: sql })).toEqual([`public.b ${M1}:3`]);
+  });
+
+  it('is case-insensitive and understands quoted names and IF NOT EXISTS', () => {
+    expect(
+      tablesWithoutRls({ [M1]: 'CREATE TABLE IF NOT EXISTS "public"."Orders" (id int);' }),
+    ).toEqual([`public.Orders ${M1}:1`]);
+  });
+
+  it('reports a table whose RLS is disabled in a later migration', () => {
+    expect(
+      tablesWithoutRls({
+        [M1]: 'create table t (id int);\nalter table t enable row level security;',
+        [M2]: 'alter table public.t disable row level security;',
+      }),
+    ).toEqual([`public.t ${M1}:1`]);
+  });
+
+  it('does not count an RLS statement that is commented out', () => {
+    expect(
+      tablesWithoutRls({
+        [M1]: 'create table t (id int);\n-- alter table t enable row level security;\n/* alter table t enable row level security; */',
+      }),
+    ).toEqual([`public.t ${M1}:1`]);
+  });
+
+  it('follows renamed tables', () => {
+    expect(
+      tablesWithoutRls({
+        [M1]: 'create table old_name (id int);\nalter table old_name rename to new_name;',
+      }),
+    ).toEqual([`public.new_name ${M1}:1`]);
+  });
+
+  it('also checks migrations folders outside supabase/', () => {
+    expect(tablesWithoutRls({ 'db/migrations/001.sql': 'create table t (id int);' })).toHaveLength(
+      1,
+    );
+  });
+});
+
+describe('SUPA-002 negatives', () => {
+  it('accepts RLS enabled in the same file, with any spacing or case', () => {
+    expect(
+      tablesWithoutRls({
+        [M1]: 'create table todos (id int);\nALTER TABLE\n  public.todos\n  ENABLE ROW LEVEL SECURITY;',
+      }),
+    ).toEqual([]);
+  });
+
+  it('accepts RLS enabled in a later migration, quoted or not', () => {
+    expect(
+      tablesWithoutRls({
+        [M1]: 'create table if not exists "public"."todos" (id int);',
+        [M2]: 'alter table public.todos enable row level security;',
+      }),
+    ).toEqual([]);
+  });
+
+  it('accepts ALTER TABLE ONLY / IF EXISTS and multiple actions', () => {
+    expect(
+      tablesWithoutRls({
+        [M1]:
+          'create table a (id int);\ncreate table b (id int);\n' +
+          'alter table if exists only public.a enable row level security;\n' +
+          'alter table b add column x int, enable row level security;',
+      }),
+    ).toEqual([]);
+  });
+
+  it('accepts RLS enabled inside a DO block', () => {
+    expect(
+      tablesWithoutRls({
+        [M1]: 'create table t (id int);\ndo $$ begin\n  alter table t enable row level security;\nend $$;',
+      }),
+    ).toEqual([]);
+  });
+
+  it('ignores tables outside the public schema', () => {
+    expect(
+      tablesWithoutRls({
+        [M1]: 'create table private.secrets (id int);\ncreate table auth.x (id int);',
+      }),
+    ).toEqual([]);
+  });
+
+  it('ignores temporary tables', () => {
+    expect(
+      tablesWithoutRls({
+        [M1]: 'create temp table scratch (id int);\ncreate temporary table s2 (id int);',
+      }),
+    ).toEqual([]);
+  });
+
+  it('ignores dropped tables, including lists with CASCADE', () => {
+    expect(
+      tablesWithoutRls({
+        [M1]: 'create table a (id int);\ncreate table b (id int);',
+        [M2]: 'drop table if exists public.a, b cascade;',
+      }),
+    ).toEqual([]);
+  });
+
+  it('ignores "create table" inside comments, strings and function bodies', () => {
+    const sql = `
+      -- create table commented (id int);
+      /* create table block_commented (id int); */
+      insert into logs (msg) values ('create table in_a_string (id int)');
+      create function f() returns void language plpgsql as $fn$
+      begin
+        create table inside_function (id int);
+      end $fn$;`;
+    expect(tablesWithoutRls({ [M1]: sql })).toEqual([]);
+  });
+
+  it('ignores .sql files that are not migrations', () => {
+    expect(tablesWithoutRls({ 'docs/example.sql': 'create table t (id int);' })).toEqual([]);
+  });
+});
+
+describe('SUPA-002 coverage', () => {
+  it('warns that RLS was not verified when a Supabase project has no SQL migrations', () => {
+    const res = runRule(supa002, {
+      'package.json': '{ "dependencies": { "@supabase/supabase-js": "^2.0.0" } }',
+      'src/main.ts': '',
+    });
+    expect(res.findings).toEqual([]);
+    expect(res.coverage).toEqual([{ ruleId: 'SUPA-002', key: 'no-sql-migrations' }]);
+    expect(supa002.coverageText?.en['no-sql-migrations']).toBe(
+      'RLS not verified: no SQL migrations found, check the Supabase dashboard',
+    );
+    expect(supa002.coverageText?.es['no-sql-migrations']).toBeTruthy();
+  });
+
+  it('does not warn when there are migrations', () => {
+    const res = runRule(supa002, {
+      [M1]: 'create table t (id int);\nalter table t enable row level security;',
+    });
+    expect(res.coverage ?? []).toEqual([]);
+  });
+
+  it('does not warn in projects that do not use Supabase', () => {
+    const res = runRule(supa002, { 'package.json': '{ "dependencies": { "react": "^18" } }' });
+    expect(res.coverage ?? []).toEqual([]);
+  });
+});
+
+describe('SUPA-002 texts', () => {
+  it.each(['en', 'es'] as const)('the fixPrompt names the table and the migration (%s)', (lang) => {
+    const [f] = runRule(supa002, { [M1]: 'create table todos (id int);' }).findings;
+    const prompt = supa002.text[lang].fixPrompt(f!);
+    expect(prompt).toContain('public.todos');
+    expect(prompt).toContain(`${M1}`);
+    expect(prompt).toContain('enable row level security');
+  });
+});
+
+describe('prepareSql', () => {
+  it('keeps line numbers when blanking comments and strings', () => {
+    const sql = "-- QQ1\n/* QQ2\nQQ3 */\nselect 'QQ4\nQQ5';\ncreate table t();";
+    const { text } = prepareSql(sql);
+    expect(text.split('\n')).toHaveLength(sql.split('\n').length);
+    expect(text).not.toContain('QQ');
+    expect(text.split('\n')[5]).toBe('create table t();');
+  });
+});
+
+describe('SUPA-002 on the fixtures', () => {
+  it('finds only the todos table in the vulnerable fixture', async () => {
+    const res = await scan('test/fixtures/vulnerable-vite-supabase', [supa002]);
+    expect(res.findings.map((f) => `${f.details?.table} ${f.file}:${f.line}`)).toEqual([
+      'public.todos supabase/migrations/20240101000000_init.sql:13',
+    ]);
+    expect(res.coverage).toEqual([]);
+  });
+
+  it('finds nothing in the clean fixture (RLS enabled in a later migration)', async () => {
+    const res = await scan('test/fixtures/clean-vite-supabase', [supa002]);
+    expect(res.findings).toEqual([]);
+    expect(res.coverage).toEqual([]);
+  });
+});

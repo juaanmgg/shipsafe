@@ -1,0 +1,82 @@
+/**
+ * Minimal SQL pre-processing for migration analysis: blanks out comments and the
+ * contents of string literals (keeping every newline so line numbers stay valid)
+ * and records where dollar-quoted bodies ($$ ... $$) are.
+ */
+export interface PreparedSql {
+  text: string;
+  /** [start, end) ranges of dollar-quoted bodies in `text`. */
+  dollarRanges: [number, number][];
+}
+
+const blank = (s: string) => s.replace(/[^\n]/g, ' ');
+
+export function prepareSql(sql: string): PreparedSql {
+  let out = '';
+  const dollarRanges: [number, number][] = [];
+  let i = 0;
+  while (i < sql.length) {
+    const rest = sql.slice(i);
+    if (rest.startsWith('--')) {
+      const end = sql.indexOf('\n', i);
+      const stop = end === -1 ? sql.length : end;
+      out += blank(sql.slice(i, stop));
+      i = stop;
+    } else if (rest.startsWith('/*')) {
+      const end = sql.indexOf('*/', i + 2);
+      const stop = end === -1 ? sql.length : end + 2;
+      out += blank(sql.slice(i, stop));
+      i = stop;
+    } else if (sql[i] === "'") {
+      let j = i + 1;
+      while (j < sql.length) {
+        if (sql[j] === "'" && sql[j + 1] === "'") j += 2;
+        else if (sql[j] === "'") break;
+        else j++;
+      }
+      out += `'${blank(sql.slice(i + 1, j))}'`;
+      i = Math.min(j + 1, sql.length);
+    } else if (sql[i] === '"') {
+      const end = sql.indexOf('"', i + 1);
+      const stop = end === -1 ? sql.length : end + 1;
+      out += sql.slice(i, stop);
+      i = stop;
+    } else {
+      const tag = /^\$[A-Za-z_]*\$/.exec(rest)?.[0];
+      if (tag) {
+        const end = sql.indexOf(tag, i + tag.length);
+        const stop = end === -1 ? sql.length : end + tag.length;
+        dollarRanges.push([out.length, out.length + (stop - i)]);
+        out += sql.slice(i, stop);
+        i = stop;
+      } else {
+        out += sql[i];
+        i++;
+      }
+    }
+  }
+  return { text: out, dollarRanges };
+}
+
+export function lineAt(text: string, index: number): number {
+  let line = 1;
+  for (let i = 0; i < index; i++) if (text[i] === '\n') line++;
+  return line;
+}
+
+export function inRanges(index: number, ranges: [number, number][]): boolean {
+  return ranges.some(([s, e]) => index >= s && index < e);
+}
+
+/** SQL identifier, quoted ("My Table") or not (my_table). */
+export const IDENT = String.raw`(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_$]*)`;
+/** Optionally schema-qualified identifier. */
+export const QUALIFIED = String.raw`${IDENT}(?:\s*\.\s*${IDENT})?`;
+
+/** Splits and normalizes "Schema"."Table" / schema.table into { schema, table }. */
+export function parseQualified(raw: string): { schema: string; table: string } {
+  const parts = raw.match(new RegExp(IDENT, 'g')) ?? [];
+  const norm = (p: string) => (p.startsWith('"') ? p.slice(1, -1) : p.toLowerCase());
+  if (parts.length >= 2) return { schema: norm(parts[0]!), table: norm(parts[1]!) };
+  return { schema: 'public', table: norm(parts[0] ?? '') };
+}
