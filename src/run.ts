@@ -3,6 +3,11 @@ import { resolve } from 'node:path';
 import { Command, CommanderError, Option } from 'commander';
 import { TOOL_NAME, VERSION } from './meta.js';
 import { LANGS, type Lang } from './types.js';
+import { scan } from './scanner.js';
+import { hasBlockingFindings } from './score.js';
+import { buildReport } from './reporters/report.js';
+import { renderJson } from './reporters/json.js';
+import { renderPretty } from './reporters/pretty.js';
 
 export interface CliOptions {
   path: string;
@@ -13,6 +18,10 @@ export interface CliOptions {
 export interface Io {
   stdout: (text: string) => void;
   stderr: (text: string) => void;
+  /** Use colors in the pretty report. Defaults to false when not given. */
+  color?: boolean;
+  /** Terminal width for wrapping. */
+  width?: number;
 }
 
 export const EXIT_OK = 0;
@@ -22,6 +31,8 @@ export const EXIT_USAGE = 2;
 const defaultIo: Io = {
   stdout: (t) => process.stdout.write(t),
   stderr: (t) => process.stderr.write(t),
+  color: process.stdout.isTTY && !('NO_COLOR' in process.env),
+  width: process.stdout.columns,
 };
 
 /** Parses CLI arguments (without the node/script prefix). Throws CommanderError on bad input. */
@@ -65,7 +76,17 @@ export async function run(args: string[], io: Io = defaultIo): Promise<number> {
     return EXIT_USAGE;
   }
 
-  // Scanner is wired in a later step.
-  io.stdout(`${TOOL_NAME} v${VERSION}: nothing to scan yet (${options.path})\n`);
-  return EXIT_OK;
+  try {
+    const result = await scan(options.path);
+    const report = buildReport(result, options.lang);
+    io.stdout(
+      options.json
+        ? renderJson(report)
+        : `${renderPretty(report, { lang: options.lang, color: io.color ?? false, width: io.width })}\n`,
+    );
+    return hasBlockingFindings(result.findings) ? EXIT_FINDINGS : EXIT_OK;
+  } catch (err) {
+    io.stderr(`${TOOL_NAME}: ${(err as Error).message}\n`);
+    return EXIT_USAGE;
+  }
 }

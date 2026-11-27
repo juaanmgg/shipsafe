@@ -1,0 +1,128 @@
+import { readFileSync } from 'node:fs';
+import { afterEach, describe, expect, it } from 'vitest';
+import { EXIT_FINDINGS, EXIT_OK, run, type Io } from '../src/run.js';
+import { makeProject } from './helpers/tmp-project.js';
+
+const VULNERABLE = 'test/fixtures/vulnerable-vite-supabase';
+const CLEAN = 'test/fixtures/clean-vite-supabase';
+
+async function cli(args: string[]) {
+  const out: string[] = [];
+  const err: string[] = [];
+  const io: Io = {
+    stdout: (t) => out.push(t),
+    stderr: (t) => err.push(t),
+    color: false,
+    width: 80,
+  };
+  const code = await run(args, io);
+  return { code, out: out.join(''), err: err.join('') };
+}
+
+/** Every fake secret literally present in the vulnerable fixture. */
+function fixtureSecrets(): string[] {
+  const files = ['src/lib/ai.ts', 'src/lib/claude.ts', 'src/lib/supabase.ts'];
+  const keyLike = /(?:sk-[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9_.-]{40,})/g;
+  return files.flatMap((f) => readFileSync(`${VULNERABLE}/${f}`, 'utf8').match(keyLike) ?? []);
+}
+
+let cleanup = () => {};
+afterEach(() => cleanup());
+
+describe('vulnerable fixture', () => {
+  it('reports exactly the expected findings in JSON', async () => {
+    const { code, out } = await cli([VULNERABLE, '--json']);
+    expect(code).toBe(EXIT_FINDINGS);
+    const json = JSON.parse(out);
+    expect(json.score).toBe(25);
+    expect(json.summary).toEqual({ critical: 4, high: 1, medium: 0, low: 0 });
+    expect(json.coverage).toEqual([]);
+    expect(
+      json.findings.map(
+        (f: { ruleId: string; file: string; line: number }) => `${f.ruleId} ${f.file}:${f.line}`,
+      ),
+    ).toEqual([
+      'SECRET-001 src/lib/ai.ts:1',
+      'SECRET-001 src/lib/claude.ts:2',
+      'SUPA-001 src/lib/admin.ts:6',
+      'SUPA-001 src/lib/supabase.ts:4',
+      'SUPA-002 supabase/migrations/20240101000000_init.sql:13',
+    ]);
+    for (const f of json.findings) {
+      expect(f.title && f.explain && f.fix && f.fixPrompt).toBeTruthy();
+    }
+  });
+
+  it('prints score, explanations and fix prompts in the pretty report', async () => {
+    const { code, out } = await cli([VULNERABLE]);
+    expect(code).toBe(EXIT_FINDINGS);
+    expect(out).toContain('Score 25/100');
+    expect(out).toContain('4 critical · 1 high · 0 medium · 0 low');
+    expect(out).toContain('src/lib/supabase.ts:4');
+    expect(out).toContain("What's wrong");
+    expect(out).toContain('Prompt to fix it');
+    expect(out).not.toContain('│');
+  });
+
+  it('speaks Spanish with --lang es', async () => {
+    const { out } = await cli([VULNERABLE, '--lang', 'es']);
+    expect(out).toContain('Puntuación 25/100');
+    expect(out).toContain('Clave de administrador de Supabase');
+    expect(out).toContain('Cómo arreglarlo');
+  });
+
+  it('never prints a full secret, in pretty or JSON, in any language', async () => {
+    const secrets = fixtureSecrets();
+    expect(secrets.length).toBe(3);
+    for (const args of [[], ['--json'], ['--lang', 'es'], ['--json', '--lang', 'es']]) {
+      const { out } = await cli([VULNERABLE, ...args]);
+      for (const s of secrets) expect(out).not.toContain(s);
+    }
+  });
+});
+
+describe('clean fixture', () => {
+  it('has no findings, scores 100 and exits 0', async () => {
+    const { code, out } = await cli([CLEAN, '--json']);
+    expect(code).toBe(EXIT_OK);
+    const json = JSON.parse(out);
+    expect(json.score).toBe(100);
+    expect(json.findings).toEqual([]);
+    expect(json.coverage).toEqual([]);
+  });
+
+  it('says so in the pretty report', async () => {
+    const { out } = await cli([CLEAN]);
+    expect(out).toContain('Score 100/100');
+    expect(out).toContain('No problems found');
+    expect(out).not.toContain('Not verified');
+  });
+});
+
+describe('Supabase project without migrations', () => {
+  it('shows the coverage warning next to a 100/100 score', async () => {
+    const p = makeProject({
+      'package.json': '{ "dependencies": { "@supabase/supabase-js": "^2.45.0" } }',
+      'src/lib/supabase.ts': 'export const url = import.meta.env.VITE_SUPABASE_URL;',
+    });
+    cleanup = p.cleanup;
+
+    const json = JSON.parse((await cli([p.root, '--json'])).out);
+    expect(json.score).toBe(100);
+    expect(json.coverage).toEqual([
+      {
+        ruleId: 'SUPA-002',
+        key: 'no-sql-migrations',
+        message: 'RLS not verified: no SQL migrations found, check the Supabase dashboard',
+      },
+    ]);
+
+    const { code, out } = await cli([p.root]);
+    expect(code).toBe(EXIT_OK);
+    const scoreLine = out.indexOf('Score 100/100');
+    const warning = out.indexOf('RLS not verified: no SQL migrations found');
+    expect(scoreLine).toBeGreaterThan(-1);
+    expect(warning).toBeGreaterThan(scoreLine);
+    expect(out.indexOf('Not verified')).toBeLessThan(out.indexOf('No problems found'));
+  });
+});
