@@ -1,0 +1,46 @@
+{
+  "name": "vibescan",
+  "version": "0.1.0",
+  "description": "Local security scanner for apps built with AI tools (Claude, Lovable, Bolt, Cursor, v0...).",
+  "type": "module",
+  "bin": {
+    "vibescan": "dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "lint": "eslint . && prettier --check .",
+    "format": "prettier --write .",
+    "typecheck": "tsc --noEmit"
+  },
+  "keywords": [
+    "security",
+    "scanner",
+    "supabase",
+    "secrets",
+    "cli"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "commander": "^15.1.0",
+    "fast-glob": "^3.3.3",
+    "ignore": "^7.0.17",
+    "picocolors": "^1.1.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^26.6.11",
+    "eslint": "^10.16.0",
+    "prettier": "^3.10.1",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^5.1.2"
+  }
+}
