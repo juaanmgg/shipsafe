@@ -64,7 +64,7 @@ export function renderPretty(report: Report, opts: PrettyOptions): string {
   // Score + summary, with what could not be verified right next to it
   const scoreColor = report.score >= 80 ? c.green : report.score >= 50 ? c.yellow : c.red;
   const summary = SEVERITIES.map((s) => {
-    const label = `${report.summary[s]} ${m.severity[s]}`;
+    const label = m.severityCount(report.summary[s], s);
     return report.summary[s] > 0 ? sevColor[s](label) : c.dim(label);
   }).join(c.dim(' · '));
   push(`  ${m.score} ${c.bold(scoreColor(`${report.score}/100`))}   ${summary}`);

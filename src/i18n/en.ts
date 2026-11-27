@@ -3,6 +3,7 @@ export const en = {
   skipped: (n: number) => `${n} skipped (binary or larger than 1 MB)`,
   score: 'Score',
   severity: { critical: 'critical', high: 'high', medium: 'medium', low: 'low' },
+  severityCount: (n: number, s: 'critical' | 'high' | 'medium' | 'low') => `${n} ${s}`,
   notVerified: 'Not verified',
   noFindings: 'No problems found by the checks that ran.',
   whatsWrong: "What's wrong",

@@ -67,6 +67,7 @@ describe('vulnerable fixture', () => {
   it('speaks Spanish with --lang es', async () => {
     const { out } = await cli([VULNERABLE, '--lang', 'es']);
     expect(out).toContain('Puntuación 25/100');
+    expect(out).toContain('4 críticos · 1 alto · 0 medios · 0 bajos');
     expect(out).toContain('Clave de administrador de Supabase');
     expect(out).toContain('Cómo arreglarlo');
   });
