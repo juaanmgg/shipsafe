@@ -1,0 +1,123 @@
+# vibescan
+
+A security check for apps built with AI tools (Claude, Lovable, Bolt, Cursor, v0…).
+
+`vibescan` looks at **your own project folder** and finds the mistakes that AI-generated apps
+make most often: API keys pasted into the code, the Supabase admin key shipped to the browser,
+database tables that anyone can read. Every finding comes with a plain-language explanation,
+step-by-step fix, and a **ready-to-paste prompt** you can give to Claude or Lovable so they
+fix it for you.
+
+It is made for people who build apps without being security experts. No jargon needed.
+
+## Usage
+
+Run it in your project folder (requires Node.js 22 or newer):
+
+```sh
+npx vibescan
+```
+
+Or point it at a folder:
+
+```sh
+npx vibescan path/to/my-app
+```
+
+| Option            | What it does                                  |
+| ----------------- | --------------------------------------------- |
+| `--json`          | Print the results as JSON instead of text     |
+| `--lang <en\|es>` | Report language: English (default) or Spanish |
+| `--version`       | Show the version                              |
+| `--help`          | Show help                                     |
+
+**Exit codes:** `0` when there are no critical or high findings, `1` when there are (so you can
+use it in CI), `2` on errors such as a missing folder.
+
+## Example output
+
+```
+vibescan v0.1.0 · 13 files scanned in my-app
+
+  Score 25/100   4 critical · 1 high · 0 medium · 0 low
+
+────────────────────────────────────────────────────────────────────────────────
+
+  CRITICAL   SECRET-001  API key written directly in the code  (2 places)
+
+   src/lib/ai.ts:1
+     const OPENAI_API_KEY = 'sk-proj-****…0000';
+   src/lib/claude.ts:2
+     'x-api-key': 'sk-ant-****…0000',
+
+   What's wrong
+     A secret API key is pasted straight into a file. Anyone who can see your
+     code (a public repo, a teammate, or the browser if this file ends up in
+     your website) can copy it and use your account: spend your credits, read
+     your data or rack up charges in your name. Deleting the line is not enough,
+     because the key stays in your git history and in any copy already made.
+
+   How to fix it
+     1. Revoke (delete) the exposed key now in the provider dashboard and create
+        a new one.
+     2. Do not put the new key in browser code, not even through an environment
+        variable. In Vite, Next.js and Create React App, variables that start
+        with VITE_, NEXT_PUBLIC_ or REACT_APP_ are copied into your website, so
+        the key would still be public.
+     3. Move the call to the provider to a backend: a Supabase Edge Function or
+        an API route on your server. Save the key there as a server secret (for
+        example with "supabase secrets set").
+     4. Make your frontend call that backend instead of calling the provider
+        directly.
+
+   Prompt to fix it (paste it into Claude, Lovable, Cursor…)
+     Before changing any code, remind me to revoke these exposed API keys in
+     each provider's dashboard and create new ones: they have been exposed, so
+     removing them from the code is not enough.
+     - OpenAI key starting with sk-proj-****…0000:
+       https://platform.openai.com/api-keys
+     […]
+```
+
+The score goes from 0 to 100. Each rule with findings lowers it (critical −30, high −15,
+medium −5, low −2), and any critical finding caps it at 40. When something could not be checked
+(for example, a Supabase project with no SQL migrations, so Row Level Security cannot be
+verified), the report says so right below the score. A 100/100 never hides what was not checked.
+
+## Your code never leaves your computer
+
+- `vibescan` runs entirely on your machine. It makes **no network requests** and has **no
+  telemetry**.
+- It only scans local folders you point it at. It does not scan websites or URLs.
+- Secrets are **always masked** (`sk-ant-****…a1b2`): in the terminal, in the JSON output and in
+  the fix prompts. A full key is never printed.
+- It respects your `.gitignore` and skips `node_modules`, `.git`, binary files and files larger
+  than 1 MB.
+
+## Rules
+
+| ID         | Severity | What it finds                                                                                                                                                                                                                                                               |
+| ---------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| SECRET-001 | critical | API keys written directly in the code: Anthropic, OpenAI, Stripe live, AWS and GitHub. Placeholders like `sk-xxxx` are ignored. The fix depends on where the key is: browser code must move the call to a backend, server code should read it from an environment variable. |
+| SUPA-001   | critical | The Supabase `service_role` (admin) key used in code that runs in the browser: hardcoded keys, `sb_secret_` keys, or public env vars such as `VITE_SUPABASE_SERVICE_ROLE_KEY`.                                                                                              |
+| SUPA-002   | high     | Tables in your Supabase SQL migrations that are created without `enable row level security` (or have it disabled later). Warns when there are no migrations to check.                                                                                                       |
+
+More rules are planned: `.env` files not ignored by git, secrets in `VITE_*`/`NEXT_PUBLIC_*`
+variables, Firebase rules open to everyone, source maps in production builds and dangerous code
+such as `eval`.
+
+## Development
+
+```sh
+npm install
+npm test        # vitest
+npm run lint    # eslint + prettier
+npm run build   # compiles to dist/
+node dist/cli.js test/fixtures/vulnerable-vite-supabase
+```
+
+All keys in the test fixtures are fake (`FAKE-TEST`).
+
+## License
+
+[MIT](LICENSE)
