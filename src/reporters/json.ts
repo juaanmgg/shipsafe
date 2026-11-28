@@ -20,6 +20,8 @@ export function renderJson(report: Report): string {
         line: f.line,
         column: f.column,
         evidence: f.evidence,
+        // Extra values used by the texts (provider, table, variable name...). Always masked.
+        details: f.details,
       })),
     ),
     // One entry per rule, with the explanation and a single prompt covering every location.
