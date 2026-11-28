@@ -1,5 +1,6 @@
 import { maskLine, maskSecret } from '../../mask.js';
 import type { Finding, Rule, SourceFile } from '../../types.js';
+import { isClientFile, PUBLIC_ENV_PREFIX } from '../shared/client-files.js';
 import { at, bullets, detail as d, uniqueBy } from '../shared/prompt.js';
 
 interface Provider {
@@ -66,6 +67,17 @@ function appliesTo(file: SourceFile): boolean {
   return !LOCKFILES.has(name);
 }
 
+const PUBLIC_ENV_NAME = new RegExp(String.raw`${PUBLIC_ENV_PREFIX}[A-Z0-9_]+`);
+
+/**
+ * Where the leaked key would be used. "browser" when the file ends up in the website
+ * (same classification as SUPA-001) or the key is assigned to a public env var such as
+ * VITE_OPENAI_KEY=..., otherwise "server". The fix is different for each.
+ */
+function runsIn(file: SourceFile, line: string): 'browser' | 'server' {
+  return isClientFile(file) || PUBLIC_ENV_NAME.test(line) ? 'browser' : 'server';
+}
+
 function check(file: SourceFile): Finding[] {
   const findings: Finding[] = [];
   file.lines.forEach((line, i) => {
@@ -84,12 +96,192 @@ function check(file: SourceFile): Finding[] {
             masked: maskSecret(secret),
             dashboard: p.dashboard,
             envVar: p.envVar,
+            runsIn: runsIn(file, line),
           },
         });
       }
     }
   });
   return findings;
+}
+
+const split = (fs: Finding[]) => ({
+  browser: fs.filter((f) => d(f, 'runsIn') === 'browser'),
+  server: fs.filter((f) => d(f, 'runsIn') !== 'browser'),
+});
+const uniq = (fs: Finding[], key: string) => [...new Set(fs.map((f) => d(f, key)))].join(', ');
+const where = (fs: Finding[]) => fs.map(at).join(', ');
+const andList = (fs: Finding[], key: string, and: string) => {
+  const items = [...new Set(fs.map((f) => d(f, key)))];
+  return items.length > 1
+    ? `${items.slice(0, -1).join(', ')} ${and} ${items.at(-1)}`
+    : (items[0] ?? '');
+};
+/** Prefixes a step with its scope, or capitalizes it when there is none. */
+const scoped = (scope: string, text: string) =>
+  scope ? `${scope}${text}` : text.charAt(0).toUpperCase() + text.slice(1);
+
+// ---------------------------------------------------------------- English
+
+function fixEn(fs: Finding[]): string {
+  const { browser, server } = split(fs);
+  const steps = [
+    'Revoke (delete) the exposed key now in the provider dashboard and create a new one.',
+  ];
+  if (browser.length > 0) {
+    const scope =
+      server.length > 0 ? `For the code that runs in the browser (${where(browser)}): ` : '';
+    steps.push(
+      scoped(
+        scope,
+        `do not put the new key in browser code, not even through an environment variable. ` +
+          'In Vite, Next.js and Create React App, variables that start with VITE_, NEXT_PUBLIC_ or ' +
+          'REACT_APP_ are copied into your website, so the key would still be public.',
+      ),
+      'Move the call to the provider to a backend: a Supabase Edge Function or an API route on your ' +
+        'server. Save the key there as a server secret (for example with "supabase secrets set").',
+      'Make your frontend call that backend instead of calling the provider directly.',
+    );
+  }
+  if (server.length > 0) {
+    const scope =
+      browser.length > 0 ? `For the code that runs on the server (${where(server)}): ` : '';
+    steps.push(
+      scoped(
+        scope,
+        `put the new key in a .env file that is listed in .gitignore and read it from an ` +
+          'environment variable. Do not give that variable a VITE_, NEXT_PUBLIC_ or REACT_APP_ prefix.',
+      ),
+      "Add the same variable in your hosting provider's server settings.",
+    );
+  }
+  return steps.map((s, i) => `${i + 1}. ${s}`).join(' ');
+}
+
+function fixPromptEn(fs: Finding[]): string {
+  const { browser, server } = split(fs);
+  const parts = [
+    "Before changing any code, remind me to revoke these exposed API keys in each provider's " +
+      'dashboard and create new ones: they have been exposed, so removing them from the code is not enough.\n' +
+      bullets(
+        uniqueBy(fs, 'masked').map(
+          (f) => `${d(f, 'provider')} key starting with ${d(f, 'masked')}: ${d(f, 'dashboard')}`,
+        ),
+      ),
+    'Then fix the code.',
+  ];
+  if (browser.length > 0) {
+    parts.push(
+      'These files run in the browser, so the key must not be in them at all:\n' +
+        bullets(browser.map((f) => `${at(f)} (${d(f, 'provider')})`)) +
+        '\nFor them:\n' +
+        `1. Move each call to ${andList(browser, 'provider', 'and')} to a backend: a Supabase Edge Function ` +
+        '(or an API route if the project already has a server). The backend reads the key from a ' +
+        `server secret (${uniq(browser, 'envVar')}) and checks that the caller is signed in, so ` +
+        'strangers cannot use it. Tell me how to set that secret (for example "supabase secrets set ' +
+        'NAME=value") without writing the value.\n' +
+        '2. Change the frontend so it calls that backend (for example with supabase.functions.invoke) ' +
+        'instead of calling the provider directly, and delete the key from the browser code.\n' +
+        '3. Do NOT read the key in frontend code through an environment variable, and never give it a ' +
+        'VITE_, NEXT_PUBLIC_, REACT_APP_ or EXPO_PUBLIC_ prefix: those variables are published in the website.',
+    );
+  }
+  if (server.length > 0) {
+    parts.push(
+      'These files run on the server:\n' +
+        bullets(server.map((f) => `${at(f)} (${d(f, 'provider')})`)) +
+        '\nFor them:\n' +
+        `1. Remove the hardcoded key and read it from the environment variable ${uniq(server, 'envVar')} ` +
+        'instead (process.env or Deno.env.get).\n' +
+        '2. Make sure .env is in .gitignore and add each variable (without a value) to .env.example. ' +
+        'Do not give these variables a VITE_, NEXT_PUBLIC_ or REACT_APP_ prefix.',
+    );
+  }
+  parts.push('Do not write any real or made-up key values in the code.');
+  return parts.join('\n');
+}
+
+// ---------------------------------------------------------------- Spanish
+
+function fixEs(fs: Finding[]): string {
+  const { browser, server } = split(fs);
+  const steps = [
+    'Revoca (borra) ahora la clave expuesta en el panel del proveedor y crea una nueva.',
+  ];
+  if (browser.length > 0) {
+    const scope =
+      server.length > 0
+        ? `Para el código que se ejecuta en el navegador (${where(browser)}): `
+        : '';
+    steps.push(
+      scoped(
+        scope,
+        `no pongas la nueva clave en el código del navegador, ni siquiera mediante una variable ` +
+          'de entorno. En Vite, Next.js y Create React App, las variables que empiezan por VITE_, ' +
+          'NEXT_PUBLIC_ o REACT_APP_ se copian dentro de tu web, así que la clave seguiría siendo pública.',
+      ),
+      'Mueve la llamada al proveedor a un backend: una Supabase Edge Function o una ruta de API de tu ' +
+        'servidor. Guarda ahí la clave como secreto del servidor (por ejemplo con "supabase secrets set").',
+      'Haz que tu frontend llame a ese backend en lugar de llamar directamente al proveedor.',
+    );
+  }
+  if (server.length > 0) {
+    const scope =
+      browser.length > 0 ? `Para el código que se ejecuta en el servidor (${where(server)}): ` : '';
+    steps.push(
+      scoped(
+        scope,
+        `guarda la nueva clave en un fichero .env que esté en .gitignore y léela desde una ` +
+          'variable de entorno. No le pongas a esa variable el prefijo VITE_, NEXT_PUBLIC_ ni REACT_APP_.',
+      ),
+      'Añade la misma variable en la configuración de servidor de tu hosting.',
+    );
+  }
+  return steps.map((s, i) => `${i + 1}. ${s}`).join(' ');
+}
+
+function fixPromptEs(fs: Finding[]): string {
+  const { browser, server } = split(fs);
+  const parts = [
+    'Antes de tocar el código, recuérdame que revoque estas claves de API expuestas en el panel de ' +
+      'cada proveedor y cree otras nuevas: ya han estado expuestas, así que quitarlas del código no es suficiente.\n' +
+      bullets(
+        uniqueBy(fs, 'masked').map(
+          (f) =>
+            `Clave de ${d(f, 'provider')} que empieza por ${d(f, 'masked')}: ${d(f, 'dashboard')}`,
+        ),
+      ),
+    'Después arregla el código.',
+  ];
+  if (browser.length > 0) {
+    parts.push(
+      'Estos ficheros se ejecutan en el navegador, así que la clave no puede estar en ellos de ninguna forma:\n' +
+        bullets(browser.map((f) => `${at(f)} (${d(f, 'provider')})`)) +
+        '\nPara ellos:\n' +
+        `1. Mueve cada llamada a ${andList(browser, 'provider', 'y')} a un backend: una Supabase Edge Function ` +
+        '(o una ruta de API si el proyecto ya tiene servidor). El backend lee la clave de un secreto ' +
+        `del servidor (${uniq(browser, 'envVar')}) y comprueba que quien llama ha iniciado sesión, para ` +
+        'que nadie más pueda usarlo. Dime cómo configurar ese secreto (por ejemplo "supabase secrets ' +
+        'set NOMBRE=valor") sin escribir el valor.\n' +
+        '2. Cambia el frontend para que llame a ese backend (por ejemplo con supabase.functions.invoke) ' +
+        'en lugar de llamar directamente al proveedor, y borra la clave del código del navegador.\n' +
+        '3. NO leas la clave en el código del frontend mediante una variable de entorno, y no le pongas ' +
+        'nunca el prefijo VITE_, NEXT_PUBLIC_, REACT_APP_ ni EXPO_PUBLIC_: esas variables se publican en la web.',
+    );
+  }
+  if (server.length > 0) {
+    parts.push(
+      'Estos ficheros se ejecutan en el servidor:\n' +
+        bullets(server.map((f) => `${at(f)} (${d(f, 'provider')})`)) +
+        '\nPara ellos:\n' +
+        `1. Elimina la clave del código y léela de la variable de entorno ${uniq(server, 'envVar')} ` +
+        '(process.env o Deno.env.get).\n' +
+        '2. Asegúrate de que .env está en .gitignore y añade cada variable (sin valor) a .env.example. ' +
+        'No les pongas a estas variables el prefijo VITE_, NEXT_PUBLIC_ ni REACT_APP_.',
+    );
+  }
+  parts.push('No escribas en el código ninguna clave, ni real ni inventada.');
+  return parts.join('\n');
 }
 
 export const secret001: Rule = {
@@ -106,29 +298,8 @@ export const secret001: Rule = {
         'a teammate, or the browser if this file ends up in your website) can copy it and use your ' +
         'account: spend your credits, read your data or rack up charges in your name. Deleting the line ' +
         'is not enough, because the key stays in your git history and in any copy already made.',
-      fix:
-        '1. Revoke (delete) this key now in the provider dashboard and create a new one. ' +
-        '2. Put the new key in a .env file that is listed in .gitignore, and read it from an ' +
-        'environment variable on the server only. ' +
-        '3. If this code runs in the browser, move the call to a server function (API route or ' +
-        'Supabase Edge Function) so the key never reaches visitors.',
-      fixPrompt: (fs) =>
-        `Before changing any code, remind me to revoke these exposed API keys in each provider's ` +
-        `dashboard and create new ones: they have been exposed, so removing them from the code is not enough.\n` +
-        bullets(
-          uniqueBy(fs, 'masked').map(
-            (f) => `${d(f, 'provider')} key starting with ${d(f, 'masked')}: ${d(f, 'dashboard')}`,
-          ),
-        ) +
-        `\nThen fix the code. The keys are hardcoded in:\n` +
-        bullets(fs.map((f) => `${at(f)} (${d(f, 'provider')})`)) +
-        `\nPlease, for each one:\n` +
-        `1. Remove the hardcoded key and read it from an environment variable (${[...new Set(fs.map((f) => d(f, 'envVar')))].join(', ')}).\n` +
-        `2. If the file runs in the browser, move the call to a server-side function ` +
-        `(an API route or a Supabase Edge Function) and call that function from the frontend. ` +
-        `Never use a VITE_, NEXT_PUBLIC_ or REACT_APP_ prefix for these variables.\n` +
-        `3. Make sure .env is in .gitignore and add each variable (without a value) to .env.example.\n` +
-        `Do not write any real or made-up key values in the code.`,
+      fix: fixEn,
+      fixPrompt: fixPromptEn,
     },
     es: {
       title: 'Clave de API escrita directamente en el código',
@@ -137,30 +308,8 @@ export const secret001: Rule = {
         'repositorio público, otra persona del equipo o el navegador, si este fichero acaba en tu web) ' +
         'puede copiarla y usar tu cuenta: gastar tus créditos, leer tus datos o generarte cargos. ' +
         'Borrar la línea no basta, porque la clave sigue en el historial de git y en cualquier copia ya hecha.',
-      fix:
-        '1. Revoca (borra) ahora esta clave en el panel del proveedor y crea una nueva. ' +
-        '2. Guarda la nueva clave en un fichero .env que esté en .gitignore y léela desde una variable ' +
-        'de entorno solo en el servidor. ' +
-        '3. Si este código se ejecuta en el navegador, mueve la llamada a una función de servidor (ruta ' +
-        'de API o Supabase Edge Function) para que la clave nunca llegue a los visitantes.',
-      fixPrompt: (fs) =>
-        `Antes de tocar el código, recuérdame que revoque estas claves de API expuestas en el panel ` +
-        `de cada proveedor y cree otras nuevas: ya han estado expuestas, así que quitarlas del código no es suficiente.\n` +
-        bullets(
-          uniqueBy(fs, 'masked').map(
-            (f) =>
-              `Clave de ${d(f, 'provider')} que empieza por ${d(f, 'masked')}: ${d(f, 'dashboard')}`,
-          ),
-        ) +
-        `\nDespués arregla el código. Las claves están escritas en:\n` +
-        bullets(fs.map((f) => `${at(f)} (${d(f, 'provider')})`)) +
-        `\nPor favor, en cada uno:\n` +
-        `1. Elimina la clave del código y léela de una variable de entorno (${[...new Set(fs.map((f) => d(f, 'envVar')))].join(', ')}).\n` +
-        `2. Si el fichero se ejecuta en el navegador, mueve la llamada a una función de servidor ` +
-        `(una ruta de API o una Supabase Edge Function) y llama a esa función desde el frontend. ` +
-        `No uses nunca el prefijo VITE_, NEXT_PUBLIC_ ni REACT_APP_ para estas variables.\n` +
-        `3. Asegúrate de que .env está en .gitignore y añade cada variable (sin valor) a .env.example.\n` +
-        `No escribas en el código ninguna clave, ni real ni inventada.`,
+      fix: fixEs,
+      fixPrompt: fixPromptEs,
     },
   },
 };

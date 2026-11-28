@@ -50,8 +50,8 @@ export interface RuleText {
   title: string;
   /** What is wrong and why it matters, in plain language. */
   explain: string;
-  /** How to fix it. */
-  fix: string;
+  /** How to fix it, for every finding of the rule (it can depend on where they are). */
+  fix: (findings: Finding[]) => string;
   /**
    * One ready-to-paste prompt for Claude/Lovable covering every location of the rule.
    * Must never contain an unmasked secret.

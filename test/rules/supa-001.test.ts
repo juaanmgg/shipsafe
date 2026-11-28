@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { supa001 } from '../../src/rules/supabase/supa-001-service-role-client.js';
-import { isClientFile } from '../../src/rules/supabase/client-files.js';
+import { isClientFile } from '../../src/rules/shared/client-files.js';
 import { scan } from '../../src/scanner.js';
 import { runRule, source } from '../helpers/source.js';
 
@@ -118,7 +118,7 @@ describe('SUPA-001 never leaks the secret', () => {
 
   it.each(['en', 'es'] as const)('fix and fixPrompt start with rotating the key (%s)', (lang) => {
     const text = supa001.text[lang];
-    expect(text.fix).toMatch(/^1\. (Rotate|Rota)/);
+    expect(text.fix([finding!])).toMatch(/^1\. (Rotate|Rota)/);
     const prompt = text.fixPrompt([finding!]);
     expect(prompt).toMatch(
       /^(Before changing any code, remind me to rotate|Antes de tocar el código, recuérdame que rote)/,
@@ -127,6 +127,17 @@ describe('SUPA-001 never leaks the secret', () => {
     expect(prompt).toContain('src/lib/supabase.ts');
     expect(prompt).not.toContain(SERVICE_JWT);
   });
+
+  it.each(['en', 'es'] as const)(
+    'the fixPrompt forbids exposing the key through public env vars (%s)',
+    (lang) => {
+      const prompt = supa001.text[lang].fixPrompt([finding!]);
+      expect(prompt).toMatch(
+        /(never give it|no le pongas nunca) (a|el prefijo) VITE_, NEXT_PUBLIC_, REACT_APP_/,
+      );
+      expect(prompt).toContain('Edge Function');
+    },
+  );
 });
 
 describe('SUPA-001 on the fixtures', () => {

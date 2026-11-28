@@ -85,7 +85,7 @@ describe('SECRET-001 never leaks the secret', () => {
 
   it.each(['en', 'es'] as const)('fix and fixPrompt start with revoking the key (%s)', (lang) => {
     const text = secret001.text[lang];
-    expect(text.fix).toMatch(/^1\. (Revoke|Revoca)/);
+    expect(text.fix([finding!])).toMatch(/^1\. (Revoke|Revoca)/);
     const prompt = text.fixPrompt([finding!]);
     expect(prompt).toMatch(
       /^(Before changing any code, remind me to revoke|Antes de tocar el código, recuérdame que revoque)/,
@@ -93,6 +93,79 @@ describe('SECRET-001 never leaks the secret', () => {
     expect(prompt).toContain('sk-ant-****…0000');
     expect(prompt).toContain('src/lib/claude.ts');
     expect(prompt).not.toContain(ANTHROPIC);
+  });
+});
+
+describe('SECRET-001 fix depends on where the key runs', () => {
+  const key = `const KEY = "${OPENAI_PROJ}";`;
+  const browser = findings({ 'src/lib/ai.ts': key });
+  const server = findings({ 'supabase/functions/summarize/index.ts': key });
+
+  it('classifies files with the same browser/server split as SUPA-001', () => {
+    expect(browser[0]?.details?.runsIn).toBe('browser');
+    expect(server[0]?.details?.runsIn).toBe('server');
+    expect(findings({ 'server/ai.ts': key })[0]?.details?.runsIn).toBe('server');
+    expect(findings({ 'app/api/chat/route.ts': key })[0]?.details?.runsIn).toBe('server');
+  });
+
+  it('treats a key assigned to a public env var as browser code, even in .env files', () => {
+    expect(findings({ '.env.example': `VITE_OPENAI_KEY=${OPENAI_PROJ}` })[0]?.details?.runsIn).toBe(
+      'browser',
+    );
+    expect(findings({ '.env.example': `OPENAI_API_KEY=${OPENAI_PROJ}` })[0]?.details?.runsIn).toBe(
+      'server',
+    );
+  });
+
+  describe.each([
+    [
+      'en',
+      /read it from the environment variable/,
+      /These files run in the browser/,
+      /never give it a VITE_, NEXT_PUBLIC_, REACT_APP_ or EXPO_PUBLIC_ prefix/,
+    ],
+    [
+      'es',
+      /léela de la variable de entorno/,
+      /Estos ficheros se ejecutan en el navegador/,
+      /no le pongas nunca el prefijo VITE_, NEXT_PUBLIC_, REACT_APP_ ni EXPO_PUBLIC_/,
+    ],
+  ] as const)('%s texts', (lang, envVarFix, browserSection, prefixBan) => {
+    const text = secret001.text[lang];
+
+    it('browser code: move the call to a backend, never "just use an env var"', () => {
+      const prompt = text.fixPrompt(browser);
+      expect(prompt).toMatch(browserSection);
+      expect(prompt).toContain('Edge Function');
+      expect(prompt).toContain('supabase.functions.invoke');
+      expect(prompt).toMatch(prefixBan);
+      expect(prompt).not.toMatch(envVarFix);
+      const fix = text.fix(browser);
+      expect(fix).toContain('Edge Function');
+      expect(fix).toMatch(/VITE_, NEXT_PUBLIC_ (or|o) REACT_APP_/);
+      expect(fix).not.toMatch(/\.env/);
+    });
+
+    it('server code: keep the environment variable fix', () => {
+      const prompt = text.fixPrompt(server);
+      expect(prompt).toMatch(envVarFix);
+      expect(prompt).toContain('OPENAI_API_KEY');
+      expect(prompt).not.toMatch(browserSection);
+      expect(text.fix(server)).toContain('.env');
+      expect(text.fix(server)).not.toContain('Edge Function');
+    });
+
+    it('mixed: one prompt with both sections, each listing its own files', () => {
+      const mixed = [...browser, ...server];
+      const prompt = text.fixPrompt(mixed);
+      expect(prompt).toMatch(browserSection);
+      expect(prompt).toMatch(envVarFix);
+      expect(prompt).toContain('src/lib/ai.ts:1');
+      expect(prompt).toContain('supabase/functions/summarize/index.ts:1');
+      const fix = text.fix(mixed);
+      expect(fix).toContain('src/lib/ai.ts:1');
+      expect(fix).toContain('supabase/functions/summarize/index.ts:1');
+    });
   });
 });
 

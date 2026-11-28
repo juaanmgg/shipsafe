@@ -9,7 +9,7 @@ afterEach(() => cleanup());
 const text = {
   title: 'Test',
   explain: 'e',
-  fix: 'f',
+  fix: () => 'f',
   fixPrompt: () => 'p',
 };
 

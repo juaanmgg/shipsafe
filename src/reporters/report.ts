@@ -40,7 +40,7 @@ export function buildReport(result: ScanResult, lang: Lang): Report {
       severity: rule.severity,
       title: text.title,
       explain: text.explain,
-      fix: text.fix,
+      fix: text.fix(findings),
       fixPrompt: text.fixPrompt(findings),
       findings,
     };

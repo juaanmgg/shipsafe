@@ -151,7 +151,7 @@ export const supa002: Rule = {
         'can see. Row Level Security (RLS) is what decides who can see or change each row. This table ' +
         'is created without RLS, so anyone who visits your site can read, change or delete all of its ' +
         'data, not just their own.',
-      fix:
+      fix: () =>
         '1. Add a new migration that runs: alter table <table> enable row level security; ' +
         '2. Add policies that say who can read and write, usually "each user only sees their own rows" ' +
         '(auth.uid() = user_id). ' +
@@ -175,7 +175,7 @@ export const supa002: Rule = {
         'cualquiera puede ver. Row Level Security (RLS) es lo que decide quién puede ver o cambiar ' +
         'cada fila. Esta tabla se crea sin RLS, así que cualquiera que visite tu web puede leer, ' +
         'cambiar o borrar todos sus datos, no solo los suyos.',
-      fix:
+      fix: () =>
         '1. Añade una migración nueva que ejecute: alter table <tabla> enable row level security; ' +
         '2. Añade políticas que digan quién puede leer y escribir, normalmente "cada usuario solo ve ' +
         'sus filas" (auth.uid() = user_id). ' +

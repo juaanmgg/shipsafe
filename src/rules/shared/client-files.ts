@@ -30,3 +30,6 @@ export function isClientFile(file: SourceFile): boolean {
   const head = file.lines.slice(0, 5).join('\n');
   return !USE_SERVER.test(head);
 }
+
+/** Env var prefixes that bundlers (Vite, Next.js, CRA, Expo, SvelteKit/Astro) copy into the website. */
+export const PUBLIC_ENV_PREFIX = String.raw`\b(?:VITE|NEXT_PUBLIC|REACT_APP|EXPO_PUBLIC|PUBLIC)_`;

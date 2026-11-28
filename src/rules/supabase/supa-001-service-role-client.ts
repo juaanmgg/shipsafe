@@ -1,6 +1,6 @@
 import { maskLine, maskSecret } from '../../mask.js';
 import type { Finding, Rule, SourceFile } from '../../types.js';
-import { isClientFile } from './client-files.js';
+import { isClientFile, PUBLIC_ENV_PREFIX } from '../shared/client-files.js';
 import { at, bullets, detail as d } from '../shared/prompt.js';
 
 const ID = 'SUPA-001';
@@ -9,8 +9,10 @@ const DASHBOARD = 'https://supabase.com/dashboard/project/_/settings/api-keys';
 const JWT = /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.(eyJ[A-Za-z0-9_-]{10,})\.[A-Za-z0-9_-]{10,}/g;
 const SECRET_KEY = /(?<![A-Za-z0-9_-])sb_secret_[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g;
 /** Env vars with a prefix that the bundler ships to the browser. */
-const PUBLIC_ENV =
-  /\b(?:VITE|NEXT_PUBLIC|REACT_APP|EXPO_PUBLIC|PUBLIC)_[A-Z0-9_]*SERVICE_ROLE[A-Z0-9_]*\b/g;
+const PUBLIC_ENV = new RegExp(
+  String.raw`${PUBLIC_ENV_PREFIX}[A-Z0-9_]*SERVICE_ROLE[A-Z0-9_]*\b`,
+  'g',
+);
 const PLACEHOLDER = /x{4,}|your|example|placeholder|<|\.\.\./i;
 
 function isServiceRoleJwt(payload: string): boolean {
@@ -85,7 +87,7 @@ export const supa001: Rule = {
         'rule (Row Level Security). This file runs in the browser, so the key is sent to every ' +
         'visitor. Anyone can open the developer tools, copy it, and read, change or delete all the ' +
         'data in your database, including every user account.',
-      fix:
+      fix: () =>
         '1. Rotate the key now in the Supabase dashboard (Project Settings → API Keys): create a new ' +
         'secret key and disable the exposed one (for the old JWT service_role key, disable the legacy ' +
         'keys or rotate the JWT secret). ' +
@@ -115,7 +117,7 @@ export const supa001: Rule = {
         `called from the frontend with supabase.functions.invoke.\n` +
         `3. Check that the tables used from the browser have Row Level Security enabled with policies ` +
         `based on auth.uid().\n` +
-        `4. Remove any VITE_/NEXT_PUBLIC_/REACT_APP_ variable containing SERVICE_ROLE from .env and .env.example.\n` +
+        `4. Never read the service_role key in frontend code, not even through an environment variable, and never give it a VITE_, NEXT_PUBLIC_, REACT_APP_ or EXPO_PUBLIC_ prefix: those variables are published in the website. Remove any such variable from .env and .env.example.\n` +
         `Do not write any real or made-up key values in the code.`,
     },
     es: {
@@ -126,7 +128,7 @@ export const supa001: Rule = {
         'clave se envía a cada visitante. Cualquiera puede abrir las herramientas de desarrollo, ' +
         'copiarla y leer, cambiar o borrar todos los datos de tu base de datos, incluidas las cuentas ' +
         'de todos los usuarios.',
-      fix:
+      fix: () =>
         '1. Rota la clave ahora en el panel de Supabase (Project Settings → API Keys): crea una clave ' +
         'secreta nueva y desactiva la expuesta (si es la clave service_role antigua tipo JWT, desactiva ' +
         'las claves legacy o rota el JWT secret). ' +
@@ -157,7 +159,7 @@ export const supa001: Rule = {
         `tiene permiso y se invoque desde el frontend con supabase.functions.invoke.\n` +
         `3. Comprueba que las tablas que se usan desde el navegador tienen Row Level Security activado ` +
         `con políticas basadas en auth.uid().\n` +
-        `4. Elimina de .env y .env.example cualquier variable VITE_/NEXT_PUBLIC_/REACT_APP_ que contenga SERVICE_ROLE.\n` +
+        `4. No leas nunca la clave service_role en el código del frontend, ni siquiera mediante una variable de entorno, y no le pongas nunca el prefijo VITE_, NEXT_PUBLIC_, REACT_APP_ ni EXPO_PUBLIC_: esas variables se publican en la web. Elimina cualquier variable así de .env y .env.example.\n` +
         `No escribas en el código ninguna clave, ni real ni inventada.`,
     },
   },
