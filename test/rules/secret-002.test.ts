@@ -1,0 +1,255 @@
+import { describe, expect, it } from 'vitest';
+import { secret002 } from '../../src/rules/secrets/secret-002-weak-app-secrets.js';
+import { scan } from '../../src/scanner.js';
+import { runRule } from '../helpers/source.js';
+
+// Clearly fake long value (40 chars) for the "hardcoded" case.
+const LONG_FAKE = 'FAKEFAKE9f8e7d6c5b4a3928170f9e8d7c6b5a49';
+
+const findings = (files: Record<string, string>) => runRule(secret002, files).findings;
+const one = (path: string, code: string) => {
+  const res = findings({ [path]: code });
+  expect(res, `${path}: ${code}`).toHaveLength(1);
+  return res[0]!;
+};
+
+describe('SECRET-002 positives', () => {
+  it.each([
+    ['src/auth.ts', "const JWT_SECRET = 'secret';", 'JWT_SECRET', 'weak'],
+    [
+      'src/auth.js',
+      "const secret = process.env.JWT_SECRET || 'supersecretkey';",
+      'JWT_SECRET',
+      'weak',
+    ],
+    [
+      'src/auth.ts',
+      'const s = process.env.SESSION_SECRET ?? "changeme";',
+      'SESSION_SECRET',
+      'weak',
+    ],
+    [
+      'src/auth.ts',
+      "const s = process.env['NEXTAUTH_SECRET'] || 'your-secret-key';",
+      'NEXTAUTH_SECRET',
+      'weak',
+    ],
+    ['src/config.ts', "const jwtSecret: string = 'abc123xyz';", 'jwtSecret', 'short'],
+    ['src/config.ts', `export default { jwtSecret: '${LONG_FAKE}' };`, 'jwtSecret', 'hardcoded'],
+    [
+      'src/token.js',
+      "const t = jwt.sign({ id: user.id }, 'my-jwt-key', { expiresIn: '1h' });",
+      'jwt.sign',
+      'short',
+    ],
+    ['src/token.js', 'jwt.verify(req.headers.authorization, "secret")', 'jwt.sign', 'weak'],
+    [
+      'src/app.js',
+      "app.use(session({ secret: 'keyboard cat', resave: false }));",
+      'session secret',
+      'weak',
+    ],
+    ['src/app.js', "app.use(cookieParser('s3cr3tvalue'));", 'session secret', 'short'],
+    [
+      'myproject/settings.py',
+      "SECRET_KEY = 'django-insecure-FAKE0123456789abcdefghijklmnop'",
+      'SECRET_KEY',
+      'weak',
+    ],
+    ['app/__init__.py', "app.config['SECRET_KEY'] = 'dev'", 'SECRET_KEY', 'weak'],
+    [
+      'app/config.py',
+      "SECRET_KEY = os.environ.get('SECRET_KEY', 'change-me')",
+      'SECRET_KEY',
+      'weak',
+    ],
+    [
+      'app/config.py',
+      `JWT_SECRET_KEY = os.getenv("JWT_SECRET_KEY", "${LONG_FAKE}")`,
+      'JWT_SECRET_KEY',
+      'hardcoded',
+    ],
+    ['app/config.py', "settings.SECRET_KEY = 'abc123def'", 'settings.SECRET_KEY', 'short'],
+    ['main.go', 'var jwtSecret = []byte("my_secret_key")', 'jwtSecret', 'weak'],
+    ['config/app.php', "'key' => env('APP_KEY', 'SomeRandomString'),", 'APP_KEY', 'short'],
+    ['config/initializers/secret.rb', "SECRET_KEY_BASE = 'abc123'", 'SECRET_KEY_BASE', 'short'],
+    ['.env', 'JWT_SECRET=secret', 'JWT_SECRET', 'weak'],
+    ['.env.production', `APP_KEY=base64:${LONG_FAKE}`, 'APP_KEY', 'hardcoded'],
+    ['docker-compose.yml', '      - JWT_SECRET=changeme', 'JWT_SECRET', 'weak'],
+    ['docker-compose.yml', '      SESSION_SECRET: supersecret', 'SESSION_SECRET', 'weak'],
+    ['docker-compose.yml', '      JWT_SECRET: ${JWT_SECRET:-changeme}', 'JWT_SECRET', 'weak'],
+    [
+      'src/main/resources/application.properties',
+      'jwt.secret=mySecretKey123',
+      'jwt.secret',
+      'weak',
+    ],
+    ['Dockerfile', 'ENV SECRET_KEY=insecure-dev-key', 'SECRET_KEY', 'weak'],
+    ['config/default.json', '  "jwtSecret": "secret",', 'jwtSecret', 'weak'],
+  ])('%s: %s', (path, code, name, strength) => {
+    const f = one(path, code);
+    expect(f.details).toMatchObject({ name, strength, kind: 'signing' });
+    expect(f.ruleId).toBe('SECRET-002');
+  });
+
+  it.each([
+    ['scripts/seed.ts', "const ADMIN_PASSWORD = 'admin123';"],
+    ['seed.py', 'DEFAULT_ADMIN_PASSWORD = "password"'],
+    ['docker-compose.yml', '      - GF_SECURITY_ADMIN_PASSWORD=admin'],
+  ])('flags default admin passwords: %s', (path, code) => {
+    expect(one(path, code).details?.kind).toBe('password');
+  });
+
+  it('flags production sections of Rails-style YAML but not development/test ones', () => {
+    const res = findings({
+      'config/secrets.yml':
+        'development:\n  secret_key_base: abc123\nproduction:\n  secret_key_base: abc123',
+    });
+    expect(res.map((f) => f.line)).toEqual([4]);
+  });
+
+  it('recognizes long example secrets copied from popular docs as weak', () => {
+    // The FastAPI JWT tutorial key, assembled at runtime so the literal is not in the repo.
+    const fastapiDocsExample = [
+      '09d25e094faa6ca2',
+      '556c818166b7a956',
+      '3b93f7099f6f0f4c',
+      'aa6cf63b88e8d3e7',
+    ].join('');
+    expect(one('app/auth.py', `SECRET_KEY = "${fastapiDocsExample}"`).details?.strength).toBe(
+      'weak',
+    );
+    expect(one('app/auth.py', `SECRET_KEY = "${LONG_FAKE}"`).details?.strength).toBe('hardcoded');
+  });
+
+  it('reports the right line and column', () => {
+    const f = one('src/auth.ts', "import x from 'y';\n\n  const JWT_SECRET = 'secret';");
+    expect(f.line).toBe(3);
+    expect(f.column).toBe(9);
+  });
+});
+
+describe('SECRET-002 negatives', () => {
+  it.each([
+    ['src/auth.ts', 'const secret = process.env.JWT_SECRET;'],
+    [
+      'src/auth.ts',
+      "const secret = process.env.JWT_SECRET!; if (!secret) throw new Error('JWT_SECRET missing');",
+    ],
+    ['app/config.py', "SECRET_KEY = os.environ['SECRET_KEY']"],
+    ['app/config.py', 'SECRET_KEY = os.getenv("SECRET_KEY")'],
+    ['config/app.php', "'key' => env('APP_KEY'),"],
+    ['src/auth.ts', "jwt.sign(payload, process.env.JWT_SECRET, { expiresIn: '1h' })"],
+    ['src/app.js', 'app.use(session({ secret: process.env.SESSION_SECRET }))'],
+    ['.env', 'JWT_SECRET='],
+    ['src/config.ts', "const config = { jwtSecret: '' };"],
+    ['.env', 'JWT_SECRET=${JWT_SECRET}'],
+    ['docker-compose.yml', '      - JWT_SECRET=${JWT_SECRET}'],
+    ['config.yml', 'secret_key: "{{ secret_key }}"'],
+    ['app.ini', 'secret_key = %(SECRET_KEY)s'],
+    ['src/config.ts', "const keys = { jwtSecret: 'JWT_SECRET' }; // env var name"],
+    ['src/models.py', "secret_key = 'secret_key'"],
+    ['src/auth.ts', "if (JWT_SECRET == 'changeme') throw new Error('Set a real JWT_SECRET');"],
+    ['src/auth.ts', "if (JWT_SECRET === 'changeme') throw new Error('Set a real JWT_SECRET');"],
+    [
+      'src/Settings.tsx',
+      "const labels = { secretKey: 'Secret key', adminPassword: 'Admin password' };",
+    ],
+    ['src/auth.ts', '// const JWT_SECRET = "secret";'],
+    ['app/config.py', "# SECRET_KEY = 'dev'"],
+    ['src/types.ts', 'interface Env { JWT_SECRET: string; SESSION_SECRET: string }'],
+    ['src/env.ts', 'const schema = z.object({ JWT_SECRET: z.string().min(32) });'],
+    [
+      'config/packages/lexik_jwt_authentication.yaml',
+      "secret_key: '%env(resolve:JWT_SECRET_KEY)%'",
+    ],
+    ['.env', 'JWT_SECRET_KEY=%kernel.project_dir%/config/jwt/private.pem'],
+    ['config/jwt.ts', "const JWT_SECRET_KEY = './keys/private.pem';"],
+    [
+      'config/secrets.yml',
+      'development:\n  secret_key_base: abc123\ntest:\n  secret_key_base: def456',
+    ],
+    // Not the app's own signing secrets: out of scope for this rule.
+    ['src/a.ts', "const secret = 'abc';"],
+    ['src/a.ts', "const DB_PASSWORD = 'postgres';"],
+    ['docker-compose.yml', '      - MYSQL_ROOT_PASSWORD=root'],
+    ['src/a.ts', "const PUSHER_APP_KEY = 'abc123';"],
+    // Often just the name of a localStorage entry.
+    ['src/auth.ts', "const JWT_KEY = 'jwt_token';"],
+    ['src/auth.ts', "const SESSION_KEY = 'auth_session';"],
+  ])('ignores %s: %s', (path, code) => {
+    expect(findings({ [path]: code })).toEqual([]);
+  });
+
+  it.each([
+    '.env.example',
+    '.env.sample',
+    '.env.template',
+    'README.md',
+    'docs/setup.txt',
+    'tests/auth.test.ts',
+    'src/auth.test.ts',
+    'tests/test_auth.py',
+    'auth_test.go',
+    'conftest.py',
+    'locales/en.json',
+    'package.json',
+    'config/dev.exs',
+    'config/environments/development.rb',
+    'myapp/settings/local.py',
+    'appsettings.Development.json',
+    '.env.development',
+    '.env.test',
+  ])('ignores files that are not app code or config: %s', (path) => {
+    expect(findings({ [path]: 'JWT_SECRET=secret\nconst JWT_SECRET = "secret";' })).toEqual([]);
+  });
+});
+
+describe('SECRET-002 never shows the secret', () => {
+  it('masks only the value, not the variable name', () => {
+    const f = one('src/app.js', "app.use(session({ secret: 'secret' }));");
+    expect(f.evidence).toBe("app.use(session({ secret: '****' }));");
+    const g = one('src/config.ts', `const jwtSecret = '${LONG_FAKE}';`);
+    expect(g.evidence).not.toContain(LONG_FAKE);
+    expect(g.evidence).toContain('****…');
+  });
+
+  it.each(['en', 'es'] as const)('fixPrompt lists locations without values (%s)', (lang) => {
+    const fs = findings({
+      'src/auth.ts': `const JWT_SECRET = '${LONG_FAKE}';`,
+      'scripts/seed.ts': "const ADMIN_PASSWORD = 'admin123';",
+    });
+    const prompt = secret002.text[lang].fixPrompt(fs);
+    expect(prompt).toContain('src/auth.ts:1');
+    expect(prompt).toContain('scripts/seed.ts:1');
+    expect(prompt).not.toContain(LONG_FAKE);
+    expect(prompt).not.toContain('admin123');
+    expect(prompt).toContain('openssl rand -base64 48');
+    expect(prompt).toMatch(/rotate|rotarlo/);
+    expect(prompt).toContain('JWT_SECRET');
+    expect(prompt).toMatch(/admin/i);
+  });
+
+  it.each(['en', 'es'] as const)('explains that sessions can be forged (%s)', (lang) => {
+    expect(secret002.text[lang].explain).toMatch(
+      /create a valid session for any user|crear una sesión válida de cualquier usuario/,
+    );
+  });
+
+  it('only mentions admin passwords in the fix when there is one', () => {
+    const signingOnly = findings({ 'src/auth.ts': "const JWT_SECRET = 'secret';" });
+    expect(secret002.text.en.fix(signingOnly)).not.toContain('admin');
+    expect(secret002.text.en.fixPrompt(signingOnly)).not.toContain('admin password:');
+  });
+});
+
+describe('SECRET-002 on the fixtures', () => {
+  it('finds nothing in either fixture', async () => {
+    for (const dir of [
+      'test/fixtures/vulnerable-vite-supabase',
+      'test/fixtures/clean-vite-supabase',
+    ]) {
+      expect((await scan(dir, [secret002])).findings).toEqual([]);
+    }
+  });
+});

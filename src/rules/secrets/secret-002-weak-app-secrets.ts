@@ -1,0 +1,372 @@
+import { createHash } from 'node:crypto';
+import { maskLine, maskSecret } from '../../mask.js';
+import type { Finding, Rule, SourceFile } from '../../types.js';
+import { at, bullets, detail as d } from '../shared/prompt.js';
+
+const ID = 'SECRET-002';
+
+/**
+ * Names of secrets that belong to the app itself, compared after lowercasing and removing
+ * "_", "-" and ".". Kept narrow on purpose: JWT_KEY or SESSION_KEY are often just the name of a
+ * localStorage entry, and PUSHER_APP_KEY-style keys are public.
+ */
+const SIGNING_EXACT = new Set([
+  'secretkey', // Django, Flask
+  'secretkeybase', // Rails
+  'appkey', // Laravel
+  'appsecretkey',
+  'djangosecretkey',
+  'flasksecretkey',
+  'signingsecret',
+  'tokensecret',
+]);
+const SIGNING_PATTERNS = [
+  /jwt.*secret/, // JWT_SECRET, JWT_SECRET_KEY, jwtAccessSecret
+  /(?:access|refresh)tokensecret$/,
+  /(?:session|cookie|auth)secrets?$/, // SESSION_SECRET, COOKIE_SECRET, NEXTAUTH_SECRET, AUTH_SECRET
+];
+const PASSWORD_PATTERNS = [/(?:admin|superuser)(?:password|pass|pwd)$/];
+
+const normalize = (name: string) => name.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+function secretKind(name: string): 'signing' | 'password' | undefined {
+  // For dotted names (settings.SECRET_KEY, spring.jwt.secret) try every trailing part.
+  const parts = name.split('.');
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const n = normalize(parts.slice(i).join(''));
+    if (SIGNING_EXACT.has(n) || SIGNING_PATTERNS.some((re) => re.test(n))) return 'signing';
+    if (PASSWORD_PATTERNS.some((re) => re.test(n))) return 'password';
+  }
+  return undefined;
+}
+
+/** Values copied from tutorials and docs. Compared after normalizing. */
+const WEAK_WORDS = [
+  'secret',
+  'changeme',
+  'changethis',
+  'change',
+  'replace',
+  'your',
+  'mykey',
+  'password',
+  'passw0rd',
+  'keyboardcat',
+  'default',
+  'example',
+  'sample',
+  'placeholder',
+  'insecure',
+  'admin',
+  'test',
+  'dev',
+  'demo',
+  'qwerty',
+  '12345',
+  'letmein',
+];
+
+/** Recommended minimum length for a signing secret (32 random bytes ≈ 43 base64 chars). */
+const MIN_LENGTH = 32;
+
+/**
+ * SHA-256 of long example secrets published in popular docs and copied verbatim by AI tools
+ * (stored hashed so the values themselves are not in this repo):
+ * - FastAPI "OAuth2 with JWT" tutorial SECRET_KEY
+ */
+const KNOWN_EXAMPLE_SHA256 = new Set([
+  '570dad43de1af4c925f92c16a68a50936da42b7dd6fdeb24850507a1199aac89',
+]);
+const sha256 = (v: string) => createHash('sha256').update(v).digest('hex');
+
+type Strength = 'weak' | 'short' | 'hardcoded';
+
+function strength(value: string): Strength {
+  const n = normalize(value);
+  if (WEAK_WORDS.some((w) => n.includes(w)) || KNOWN_EXAMPLE_SHA256.has(sha256(value))) {
+    return 'weak';
+  }
+  if (value.length < MIN_LENGTH) return 'short';
+  return 'hardcoded';
+}
+
+/** Values that are not a secret at all: references, templates, env var names, empty strings. */
+function isNotALiteral(value: string, name: string): boolean {
+  const v = value.trim();
+  if (v === '' || v.length < 3) return true;
+  if (/^(?:\$|%|\{\{|<%|#\{|@)/.test(v) || /\$\{|\{\{/.test(v)) return true; // ${X}, {{ x }}, %(x)s, %env(X)%
+  if (/^(?:\/|\.{1,2}\/|~\/)|\.(?:pem|key|crt|p12|jks)$/i.test(v)) return true; // a path to a key file
+  if (/^[A-Z][A-Z0-9_]{2,}$/.test(v)) return true; // 'JWT_SECRET': the name of an env var
+  if (normalize(v) === normalize(name)) return true; // secret_key: 'secret_key' (a field name)
+  if (/^(?:true|false|null|none|nil|undefined|required|string|env)$/i.test(v)) return true;
+  if (/^[A-Z][a-z]+(?: [A-Za-z]+)+$/.test(v)) return true; // 'Secret key' (a UI label)
+  return false;
+}
+
+// ------------------------------------------------------------------ which files
+
+const CODE = /\.(?:[cm]?[jt]sx?|py|rb|php|go|java|kt|cs|rs|ex|exs|scala|groovy)$/;
+const CONFIG = /\.(?:ya?ml|toml|ini|cfg|conf|properties|json|xml)$/;
+const DOTENV = /(?:^|\/)\.env(?:\.[a-z0-9_-]+)?$/i;
+const DOTENV_TEMPLATE = /(?:^|\/)\.env\.(?:example|sample|template|dist|defaults?|tpl|test)$/i;
+const DOCKERFILE = /(?:^|\/)Dockerfile(?:\.[\w.-]+)?$/;
+const NOT_APP_CODE = [
+  // Development-only configuration (Phoenix config/dev.exs, Rails development.rb, .env.test...).
+  /(?:^|\/)config\/(?:dev|test)\.exs$/,
+  /(?:^|\/)config\/environments\/(?:development|test)\.rb$/,
+  /(?:^|\/)settings\/(?:dev|development|local|test)\.py$/,
+  /(?:^|\/)appsettings\.Development\.json$/,
+  /(?:^|\/)\.env\.(?:development|dev|test|local)$/i,
+  /(?:^|\/)(?:test|tests|__tests__|spec|specs|e2e|fixtures|__mocks__|mocks?)\//,
+  /\.(?:test|spec)\.[cm]?[jt]sx?$/,
+  /(?:^|\/)test_[^/]+\.py$/,
+  /_test\.(?:go|py|rb)$/,
+  /(?:^|\/)conftest\.py$/,
+  /(?:^|\/)(?:locales?|i18n|lang|translations)\//,
+  /(?:^|\/)(?:package|package-lock|composer|tsconfig|jsconfig)\.json$/,
+  /(?:^|\/)[^/]*\.lock$/,
+];
+
+function appliesTo(file: SourceFile): boolean {
+  const p = file.path;
+  if (NOT_APP_CODE.some((re) => re.test(p)) || DOTENV_TEMPLATE.test(p)) return false;
+  return CODE.test(p) || CONFIG.test(p) || DOTENV.test(p) || DOCKERFILE.test(p);
+}
+
+/** Files where values can be unquoted (KEY=value, key: value). */
+const isUnquotedConfig = (p: string) =>
+  DOTENV.test(p) || DOCKERFILE.test(p) || /\.(?:ya?ml|toml|ini|cfg|conf|properties)$/.test(p);
+
+// ------------------------------------------------------------------ patterns
+
+const NAME = String.raw`[A-Za-z_][A-Za-z0-9_.-]*`;
+const Q = String.raw`(['"\`])`;
+/** []byte("x") in Go, b'x' in Python, Buffer.from('x') / new TextEncoder().encode('x') in JS. */
+const WRAP = String.raw`(?:\[\]byte\(\s*|Buffer\.from\(\s*|new TextEncoder\(\)\.encode\(\s*|b(?=['"]))?`;
+const VAL = String.raw`([^'"\`\n]*)`;
+
+/** JWT_SECRET = "x", jwtSecret: 'x', 'SECRET_KEY' => 'x', app.config['SECRET_KEY'] = "x" */
+const ASSIGN = new RegExp(
+  String.raw`(?<![A-Za-z0-9_])(${NAME})['"]?\]?\s*(?::\s*[A-Za-z_][\w.<>\[\]|]*\s*(?==))?(?:=(?![=>~])|:(?![:=])|=>)\s*${WRAP}${Q}${VAL}\2`,
+  'g',
+);
+/** KEY=value or key: value without quotes, optionally after "- ", "ENV " or "export ". */
+const UNQUOTED = new RegExp(
+  String.raw`^\s*(?:-\s*|ENV\s+|export\s+)?(${NAME})\s*[:=]\s*([^\s'"#][^\s#]*)\s*(?:#.*)?$`,
+);
+/** ${JWT_SECRET:-changeme} in docker-compose or shell. */
+const SHELL_DEFAULT = new RegExp(String.raw`\$\{(${NAME}):?-([^}\s]+)\}`, 'g');
+/** process.env.JWT_SECRET || 'x', os.getenv("SECRET_KEY", "x"), env('APP_KEY', 'x')... */
+const ENV_FALLBACK = new RegExp(
+  String.raw`(?:process\.env\.(${NAME})|process\.env\[['"](${NAME})['"]\]|(?:getenv|environ\.get|env|Getenv|getEnv|Deno\.env\.get|ENV\.fetch|config)\(\s*['"](${NAME})['"])\s*\)?\s*(?:\|\||\?\?|,|\bor\b)\s*${WRAP}${Q}${VAL}\4`,
+  'g',
+);
+/** jwt.sign(payload, 'secret'), jwt.verify(token, "secret") */
+const JWT_CALL = new RegExp(
+  String.raw`\bjwt\.(?:sign|verify)\(\s*[^,()]+(?:\([^)]*\))?\s*,\s*${Q}${VAL}\1`,
+  'g',
+);
+/** session({ secret: 'keyboard cat' }), cookieParser('secret') */
+const SESSION_CALL = new RegExp(
+  String.raw`\b(?:session|expressSession|cookieSession)\(\s*\{[^}]*?\bsecrets?\s*:\s*\[?\s*${Q}${VAL}\1|\bcookieParser\(\s*${Q}${VAL}\3`,
+  'g',
+);
+
+interface Match {
+  name: string;
+  value: string;
+  kind: 'signing' | 'password';
+  column: number;
+  /** Index of the value in the line, so only that occurrence is masked. */
+  valueIndex: number;
+}
+
+function matchesOnLine(line: string, unquoted: boolean): Match[] {
+  const out: Match[] = [];
+  const add = (m: RegExpMatchArray, name: string, value: string, kind = secretKind(name)) => {
+    if (!kind || isNotALiteral(value, name)) return;
+    // Every pattern ends with the value (plus a closing quote or brace), so search from the end.
+    const valueIndex = m.index! + m[0].lastIndexOf(value);
+    out.push({ name, value, kind, column: m.index! + 1, valueIndex });
+  };
+
+  for (const m of line.matchAll(ENV_FALLBACK)) add(m, m[1] ?? m[2] ?? m[3] ?? '', m[5] ?? '');
+  for (const m of line.matchAll(ASSIGN)) add(m, m[1]!, m[3] ?? '');
+  for (const m of line.matchAll(SHELL_DEFAULT)) add(m, m[1]!, m[2]!);
+  if (unquoted) {
+    const m = UNQUOTED.exec(line);
+    if (m) add(m, m[1]!, m[2]!);
+  }
+  for (const m of line.matchAll(JWT_CALL)) add(m, 'jwt.sign', m[2] ?? '', 'signing');
+  for (const m of line.matchAll(SESSION_CALL))
+    add(m, 'session secret', m[2] ?? m[4] ?? '', 'signing');
+
+  // The same value can be matched by two patterns (e.g. ASSIGN and ENV_FALLBACK).
+  const seen = new Set<string>();
+  return out.filter((x) => (seen.has(x.value) ? false : (seen.add(x.value), true)));
+}
+
+/** Masks only the matched occurrence of the value (not other words that happen to be equal). */
+function maskValueAt(line: string, value: string, i: number): string {
+  if (line.slice(i, i + value.length) !== value) return maskLine(line, [value]);
+  return maskLine(line.slice(0, i) + maskSecret(value) + line.slice(i + value.length), []);
+}
+
+const COMMENT = /^\s*(?:\/\/|#(?!!)|\*|\/\*|--|;|<!--)/;
+
+const YAML = /\.ya?ml$/;
+const TOP_LEVEL_KEY = /^([A-Za-z_][\w-]*):\s*(?:#.*)?$/;
+const DEV_SECTION = /^(?:development|dev|test|testing|local)$/i;
+
+function check(file: SourceFile): Finding[] {
+  const unquoted = isUnquotedConfig(file.path);
+  const yaml = YAML.test(file.path);
+  let devSection = false;
+  const findings: Finding[] = [];
+  file.lines.forEach((line, i) => {
+    if (yaml) {
+      // In Rails-style YAML, values under "development:" or "test:" never reach production.
+      const top = TOP_LEVEL_KEY.exec(line);
+      if (top) devSection = DEV_SECTION.test(top[1]!);
+      if (devSection) return;
+    }
+    if (COMMENT.test(line) || line.length > 500) return;
+    for (const m of matchesOnLine(line, unquoted)) {
+      findings.push({
+        ruleId: ID,
+        file: file.path,
+        line: i + 1,
+        column: m.column,
+        evidence: maskValueAt(line, m.value, m.valueIndex),
+        details: {
+          name: m.name,
+          kind: m.kind,
+          strength: strength(m.value),
+          length: String(m.value.length),
+        },
+      });
+    }
+  });
+  return findings;
+}
+
+// ------------------------------------------------------------------ texts
+
+const label = (f: Finding, lang: 'en' | 'es') => {
+  const s = d(f, 'strength');
+  if (lang === 'en') {
+    return s === 'weak'
+      ? 'a common value copied from tutorials'
+      : s === 'short'
+        ? `only ${d(f, 'length')} characters long`
+        : 'written directly in the code';
+  }
+  return s === 'weak'
+    ? 'un valor típico copiado de tutoriales'
+    : s === 'short'
+      ? `de solo ${d(f, 'length')} caracteres`
+      : 'escrito directamente en el código';
+};
+
+const names = (fs: Finding[]) =>
+  [...new Set(fs.map((f) => d(f, 'name')))].filter((n) => /^[A-Za-z_][\w]*$/.test(n));
+const hasPassword = (fs: Finding[]) => fs.some((f) => d(f, 'kind') === 'password');
+
+export const secret002: Rule = {
+  id: ID,
+  severity: 'high',
+  category: 'secrets',
+  appliesTo,
+  check: ({ files }) => ({ findings: files.flatMap(check) }),
+  text: {
+    en: {
+      title: 'Weak or hardcoded app secret (sessions, login tokens, admin password)',
+      explain:
+        'Your app uses this secret to sign login sessions and tokens: it is the proof that a user ' +
+        'really logged in. Anyone who knows it can create a valid session for any user, including ' +
+        'the admin, without knowing their password. Values like "secret" or "changeme" are in ' +
+        'thousands of tutorials and are the first thing attackers try, and a secret written in the ' +
+        'code is known by anyone who sees the code. A default admin password is the same problem: ' +
+        'anyone who guesses it is in.',
+      fix: (fs) =>
+        [
+          '1. Generate a long random secret (for example: openssl rand -base64 48).',
+          '2. Store it as an environment variable or in your hosting secrets, read it from there, ' +
+            'and make the app refuse to start if it is missing (no fallback value in the code).',
+          '3. If the app is already online, replace the secret in production now: everyone will ' +
+            'have to log in again, which is expected.',
+          ...(hasPassword(fs)
+            ? [
+                '4. Remove default admin passwords: create the admin account with a password you ' +
+                  'choose (from an environment variable or a setup step) and change it if it was ever deployed.',
+              ]
+            : []),
+        ].join(' '),
+      fixPrompt: (fs) =>
+        'My app has weak or hardcoded secrets that are used to sign sessions/login tokens or as ' +
+        'admin passwords. Anyone who knows them can log in as any user. They are here:\n' +
+        bullets(fs.map((f) => `${at(f)}: ${d(f, 'name')} (${label(f, 'en')})`)) +
+        '\nPlease:\n' +
+        '1. Remove the literal values and the fallback defaults (like process.env.X || "secret" or ' +
+        `os.getenv("X", "dev")) and read each secret from an environment variable` +
+        (names(fs).length ? ` (${names(fs).join(', ')})` : '') +
+        '. If the variable is missing, the app must stop with a clear error instead of using a default.\n' +
+        '2. Tell me the command to generate a random secret of at least 32 bytes (for example ' +
+        '"openssl rand -base64 48") and where to set it locally (.env, which must be in .gitignore) ' +
+        'and in my hosting provider. Add the variable names without values to .env.example.\n' +
+        '3. If the app is already published, remind me to set a NEW random value in production ' +
+        '(rotate it), because the old one must be considered public. Explain that this logs everyone out.\n' +
+        (hasPassword(fs)
+          ? '4. Remove any default admin password: create the admin user from an environment ' +
+            'variable or a one-time setup step, and never ship a known password.\n'
+          : '') +
+        'Do not write any real or example secret values in the code.',
+    },
+    es: {
+      title:
+        'Secreto de la app débil o escrito en el código (sesiones, tokens de login, contraseña de admin)',
+      explain:
+        'Tu app usa este secreto para firmar las sesiones y los tokens de login: es la prueba de que ' +
+        'un usuario ha iniciado sesión de verdad. Quien lo conozca puede crear una sesión válida de ' +
+        'cualquier usuario, incluido el administrador, sin saber su contraseña. Valores como "secret" ' +
+        'o "changeme" aparecen en miles de tutoriales y son lo primero que prueba un atacante, y un ' +
+        'secreto escrito en el código lo conoce cualquiera que vea el código. Una contraseña de ' +
+        'administrador por defecto es el mismo problema: quien la adivine, entra.',
+      fix: (fs) =>
+        [
+          '1. Genera un secreto aleatorio largo (por ejemplo: openssl rand -base64 48).',
+          '2. Guárdalo como variable de entorno o en los secretos de tu hosting, léelo de ahí y haz ' +
+            'que la app no arranque si falta (sin valor por defecto en el código).',
+          '3. Si la app ya está publicada, cambia ahora el secreto en producción: todo el mundo ' +
+            'tendrá que volver a iniciar sesión, y es lo esperado.',
+          ...(hasPassword(fs)
+            ? [
+                '4. Quita las contraseñas de administrador por defecto: crea la cuenta de admin con una ' +
+                  'contraseña elegida por ti (desde una variable de entorno o un paso de instalación) y ' +
+                  'cámbiala si alguna vez se llegó a publicar.',
+              ]
+            : []),
+        ].join(' '),
+      fixPrompt: (fs) =>
+        'Mi app tiene secretos débiles o escritos en el código que se usan para firmar sesiones o ' +
+        'tokens de login, o como contraseñas de administrador. Quien los conozca puede entrar como ' +
+        'cualquier usuario. Están aquí:\n' +
+        bullets(fs.map((f) => `${at(f)}: ${d(f, 'name')} (${label(f, 'es')})`)) +
+        '\nPor favor:\n' +
+        '1. Elimina los valores literales y los valores por defecto (como process.env.X || "secret" u ' +
+        `os.getenv("X", "dev")) y lee cada secreto de una variable de entorno` +
+        (names(fs).length ? ` (${names(fs).join(', ')})` : '') +
+        '. Si la variable no existe, la app debe parar con un error claro en vez de usar un valor por defecto.\n' +
+        '2. Dime el comando para generar un secreto aleatorio de al menos 32 bytes (por ejemplo ' +
+        '"openssl rand -base64 48") y dónde configurarlo en local (.env, que debe estar en .gitignore) ' +
+        'y en mi hosting. Añade los nombres de las variables sin valor a .env.example.\n' +
+        '3. Si la app ya está publicada, recuérdame que ponga un valor aleatorio NUEVO en producción ' +
+        '(rotarlo), porque el antiguo hay que darlo por público. Explica que esto cierra la sesión de todo el mundo.\n' +
+        (hasPassword(fs)
+          ? '4. Quita cualquier contraseña de administrador por defecto: crea el usuario admin desde ' +
+            'una variable de entorno o un paso de instalación único, y no publiques nunca una contraseña conocida.\n'
+          : '') +
+        'No escribas en el código ningún secreto, ni real ni de ejemplo.',
+    },
+  },
+};
