@@ -18,7 +18,8 @@
     "test:watch": "vitest",
     "lint": "eslint . && prettier --check .",
     "format": "prettier --write .",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "corpus": "npm run build && node scripts/scan-corpus.mjs"
   },
   "keywords": [
     "security",
