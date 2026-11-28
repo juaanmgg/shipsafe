@@ -1,5 +1,6 @@
 import { maskLine, maskSecret } from '../../mask.js';
 import type { Finding, Rule, SourceFile } from '../../types.js';
+import { at, bullets, detail as d, uniqueBy } from '../shared/prompt.js';
 
 interface Provider {
   name: string;
@@ -91,8 +92,6 @@ function check(file: SourceFile): Finding[] {
   return findings;
 }
 
-const d = (f: Finding, key: string) => f.details?.[key] ?? '';
-
 export const secret001: Rule = {
   id: 'SECRET-001',
   severity: 'critical',
@@ -113,16 +112,22 @@ export const secret001: Rule = {
         'environment variable on the server only. ' +
         '3. If this code runs in the browser, move the call to a server function (API route or ' +
         'Supabase Edge Function) so the key never reaches visitors.',
-      fixPrompt: (f) =>
-        `Before changing any code, remind me to revoke the exposed ${d(f, 'provider')} API key ` +
-        `(it starts with ${d(f, 'masked')}) in the ${d(f, 'provider')} dashboard (${d(f, 'dashboard')}) ` +
-        `and create a new one: it has been exposed, so removing it from the code is not enough.\n` +
-        `Then fix the code. The key is hardcoded in ${f.file} at line ${f.line}. Please:\n` +
-        `1. Remove the hardcoded key and read it from the environment variable ${d(f, 'envVar')} instead.\n` +
-        `2. If this file runs in the browser, move the ${d(f, 'provider')} call to a server-side function ` +
+      fixPrompt: (fs) =>
+        `Before changing any code, remind me to revoke these exposed API keys in each provider's ` +
+        `dashboard and create new ones: they have been exposed, so removing them from the code is not enough.\n` +
+        bullets(
+          uniqueBy(fs, 'masked').map(
+            (f) => `${d(f, 'provider')} key starting with ${d(f, 'masked')}: ${d(f, 'dashboard')}`,
+          ),
+        ) +
+        `\nThen fix the code. The keys are hardcoded in:\n` +
+        bullets(fs.map((f) => `${at(f)} (${d(f, 'provider')})`)) +
+        `\nPlease, for each one:\n` +
+        `1. Remove the hardcoded key and read it from an environment variable (${[...new Set(fs.map((f) => d(f, 'envVar')))].join(', ')}).\n` +
+        `2. If the file runs in the browser, move the call to a server-side function ` +
         `(an API route or a Supabase Edge Function) and call that function from the frontend. ` +
-        `Never use a VITE_, NEXT_PUBLIC_ or REACT_APP_ prefix for this variable.\n` +
-        `3. Make sure .env is in .gitignore and add ${d(f, 'envVar')}= (without a value) to .env.example.\n` +
+        `Never use a VITE_, NEXT_PUBLIC_ or REACT_APP_ prefix for these variables.\n` +
+        `3. Make sure .env is in .gitignore and add each variable (without a value) to .env.example.\n` +
         `Do not write any real or made-up key values in the code.`,
     },
     es: {
@@ -138,16 +143,23 @@ export const secret001: Rule = {
         'de entorno solo en el servidor. ' +
         '3. Si este código se ejecuta en el navegador, mueve la llamada a una función de servidor (ruta ' +
         'de API o Supabase Edge Function) para que la clave nunca llegue a los visitantes.',
-      fixPrompt: (f) =>
-        `Antes de tocar el código, recuérdame que revoque la clave de API de ${d(f, 'provider')} expuesta ` +
-        `(empieza por ${d(f, 'masked')}) en el panel de ${d(f, 'provider')} (${d(f, 'dashboard')}) ` +
-        `y cree una nueva: ya ha estado expuesta, así que quitarla del código no es suficiente.\n` +
-        `Después arregla el código. La clave está escrita en ${f.file}, línea ${f.line}. Por favor:\n` +
-        `1. Elimina la clave del código y léela de la variable de entorno ${d(f, 'envVar')}.\n` +
-        `2. Si este fichero se ejecuta en el navegador, mueve la llamada a ${d(f, 'provider')} a una función ` +
-        `de servidor (una ruta de API o una Supabase Edge Function) y llama a esa función desde el frontend. ` +
-        `No uses nunca el prefijo VITE_, NEXT_PUBLIC_ ni REACT_APP_ para esta variable.\n` +
-        `3. Asegúrate de que .env está en .gitignore y añade ${d(f, 'envVar')}= (sin valor) a .env.example.\n` +
+      fixPrompt: (fs) =>
+        `Antes de tocar el código, recuérdame que revoque estas claves de API expuestas en el panel ` +
+        `de cada proveedor y cree otras nuevas: ya han estado expuestas, así que quitarlas del código no es suficiente.\n` +
+        bullets(
+          uniqueBy(fs, 'masked').map(
+            (f) =>
+              `Clave de ${d(f, 'provider')} que empieza por ${d(f, 'masked')}: ${d(f, 'dashboard')}`,
+          ),
+        ) +
+        `\nDespués arregla el código. Las claves están escritas en:\n` +
+        bullets(fs.map((f) => `${at(f)} (${d(f, 'provider')})`)) +
+        `\nPor favor, en cada uno:\n` +
+        `1. Elimina la clave del código y léela de una variable de entorno (${[...new Set(fs.map((f) => d(f, 'envVar')))].join(', ')}).\n` +
+        `2. Si el fichero se ejecuta en el navegador, mueve la llamada a una función de servidor ` +
+        `(una ruta de API o una Supabase Edge Function) y llama a esa función desde el frontend. ` +
+        `No uses nunca el prefijo VITE_, NEXT_PUBLIC_ ni REACT_APP_ para estas variables.\n` +
+        `3. Asegúrate de que .env está en .gitignore y añade cada variable (sin valor) a .env.example.\n` +
         `No escribas en el código ninguna clave, ni real ni inventada.`,
     },
   },

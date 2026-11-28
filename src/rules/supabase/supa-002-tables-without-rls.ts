@@ -1,4 +1,5 @@
 import type { Finding, Rule, SourceFile } from '../../types.js';
+import { at, bullets } from '../shared/prompt.js';
 import { IDENT, QUALIFIED, inRanges, lineAt, parseQualified, prepareSql } from './sql.js';
 
 const ID = 'SUPA-002';
@@ -123,6 +124,10 @@ function check(files: SourceFile[]): Finding[] {
 }
 
 const table = (f: Finding) => f.details?.table ?? '';
+const tableList = (fs: Finding[]) => bullets(fs.map((f) => `${table(f)} (created in ${at(f)})`));
+const tableListEs = (fs: Finding[]) => bullets(fs.map((f) => `${table(f)} (creada en ${at(f)})`));
+const enableSql = (fs: Finding[]) =>
+  fs.map((f) => `alter table ${table(f)} enable row level security;`).join(' ');
 
 export const supa002: Rule = {
   id: ID,
@@ -151,18 +156,17 @@ export const supa002: Rule = {
         '2. Add policies that say who can read and write, usually "each user only sees their own rows" ' +
         '(auth.uid() = user_id). ' +
         '3. Test the app while logged in as two different users to check that each one only sees their data.',
-      fixPrompt: (f) =>
-        `In my Supabase project, the table ${table(f)} (created in ${f.file} at line ${f.line}) ` +
-        `does not have Row Level Security enabled, so anyone with the public anon key can read and ` +
-        `modify all of its rows.\nPlease:\n` +
-        `1. Create a NEW migration in supabase/migrations (do not edit the old ones) that runs ` +
-        `"alter table ${table(f)} enable row level security;".\n` +
-        `2. In the same migration, add policies so each signed-in user can only select, insert, update ` +
+      fixPrompt: (fs) =>
+        `In my Supabase project, these tables do not have Row Level Security enabled, so anyone with ` +
+        `the public anon key can read and modify all of their rows:\n${tableList(fs)}\nPlease:\n` +
+        `1. Create a NEW migration in supabase/migrations (do not edit the old ones) that runs: ` +
+        `${enableSql(fs)}\n` +
+        `2. In the same migration, add policies to each table so each signed-in user can only select, insert, update ` +
         `and delete their own rows, using auth.uid() and the column that stores the owner (for example user_id). ` +
-        `If the table has no owner column or should be readable by everyone, ask me who should be ` +
+        `If a table has no owner column or should be readable by everyone, ask me who should be ` +
         `allowed to read and write it before writing the policies, and never use "using (true)" for ` +
         `insert, update or delete.\n` +
-        `3. Check the frontend code that uses this table still works with these policies.`,
+        `3. Check the frontend code that uses these tables still works with these policies.`,
     },
     es: {
       title: 'Tabla de la base de datos sin Row Level Security',
@@ -176,18 +180,17 @@ export const supa002: Rule = {
         '2. Añade políticas que digan quién puede leer y escribir, normalmente "cada usuario solo ve ' +
         'sus filas" (auth.uid() = user_id). ' +
         '3. Prueba la app con dos usuarios distintos para comprobar que cada uno solo ve sus datos.',
-      fixPrompt: (f) =>
-        `En mi proyecto de Supabase, la tabla ${table(f)} (creada en ${f.file}, línea ${f.line}) ` +
-        `no tiene Row Level Security activado, así que cualquiera con la clave pública anon puede leer ` +
-        `y modificar todas sus filas.\nPor favor:\n` +
-        `1. Crea una migración NUEVA en supabase/migrations (no edites las antiguas) que ejecute ` +
-        `"alter table ${table(f)} enable row level security;".\n` +
-        `2. En la misma migración, añade políticas para que cada usuario autenticado solo pueda hacer ` +
+      fixPrompt: (fs) =>
+        `En mi proyecto de Supabase, estas tablas no tienen Row Level Security activado, así que ` +
+        `cualquiera con la clave pública anon puede leer y modificar todas sus filas:\n${tableListEs(fs)}\nPor favor:\n` +
+        `1. Crea una migración NUEVA en supabase/migrations (no edites las antiguas) que ejecute: ` +
+        `${enableSql(fs)}\n` +
+        `2. En la misma migración, añade políticas a cada tabla para que cada usuario autenticado solo pueda hacer ` +
         `select, insert, update y delete de sus propias filas, usando auth.uid() y la columna que guarda ` +
-        `el propietario (por ejemplo user_id). Si la tabla no tiene columna de propietario o debe poder ` +
+        `el propietario (por ejemplo user_id). Si alguna tabla no tiene columna de propietario o debe poder ` +
         `leerla todo el mundo, pregúntame quién debe poder leer y escribir antes de crear las políticas, ` +
         `y no uses nunca "using (true)" para insert, update o delete.\n` +
-        `3. Comprueba que el código del frontend que usa esta tabla sigue funcionando con estas políticas.`,
+        `3. Comprueba que el código del frontend que usa estas tablas sigue funcionando con estas políticas.`,
     },
   },
   coverageText: {

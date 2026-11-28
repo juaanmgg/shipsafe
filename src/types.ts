@@ -52,8 +52,11 @@ export interface RuleText {
   explain: string;
   /** How to fix it. */
   fix: string;
-  /** Ready-to-paste prompt for Claude/Lovable. Must never contain an unmasked secret. */
-  fixPrompt: (finding: Finding) => string;
+  /**
+   * One ready-to-paste prompt for Claude/Lovable covering every location of the rule.
+   * Must never contain an unmasked secret.
+   */
+  fixPrompt: (findings: Finding[]) => string;
 }
 
 export interface Rule {

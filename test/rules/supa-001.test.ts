@@ -119,7 +119,7 @@ describe('SUPA-001 never leaks the secret', () => {
   it.each(['en', 'es'] as const)('fix and fixPrompt start with rotating the key (%s)', (lang) => {
     const text = supa001.text[lang];
     expect(text.fix).toMatch(/^1\. (Rotate|Rota)/);
-    const prompt = text.fixPrompt(finding!);
+    const prompt = text.fixPrompt([finding!]);
     expect(prompt).toMatch(
       /^(Before changing any code, remind me to rotate|Antes de tocar el código, recuérdame que rote)/,
     );

@@ -170,13 +170,20 @@ describe('SUPA-002 coverage', () => {
 });
 
 describe('SUPA-002 texts', () => {
-  it.each(['en', 'es'] as const)('the fixPrompt names the table and the migration (%s)', (lang) => {
-    const [f] = runRule(supa002, { [M1]: 'create table todos (id int);' }).findings;
-    const prompt = supa002.text[lang].fixPrompt(f!);
-    expect(prompt).toContain('public.todos');
-    expect(prompt).toContain(`${M1}`);
-    expect(prompt).toContain('enable row level security');
-  });
+  it.each(['en', 'es'] as const)(
+    'a single fixPrompt lists every table and location (%s)',
+    (lang) => {
+      const { findings } = runRule(supa002, {
+        [M1]: 'create table todos (id int);\ncreate table notes (id int);',
+      });
+      const prompt = supa002.text[lang].fixPrompt(findings);
+      expect(prompt).toContain(`public.todos`);
+      expect(prompt).toContain(`${M1}:1`);
+      expect(prompt).toContain(`${M1}:2`);
+      expect(prompt).toContain('alter table public.todos enable row level security;');
+      expect(prompt).toContain('alter table public.notes enable row level security;');
+    },
+  );
 });
 
 describe('prepareSql', () => {

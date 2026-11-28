@@ -10,17 +10,27 @@ export function renderJson(report: Report): string {
     filesScanned: report.filesScanned,
     skippedFiles: report.skipped,
     coverage: report.coverage,
-    findings: report.findings.map((f) => ({
-      ruleId: f.ruleId,
-      severity: f.severity,
-      title: f.title,
-      file: f.file,
-      line: f.line,
-      column: f.column,
-      evidence: f.evidence,
-      explain: f.explain,
-      fix: f.fix,
-      fixPrompt: f.fixPrompt,
+    // Flat list, one entry per location (handy for CI annotations).
+    findings: report.issues.flatMap((issue) =>
+      issue.findings.map((f) => ({
+        ruleId: f.ruleId,
+        severity: f.severity,
+        title: issue.title,
+        file: f.file,
+        line: f.line,
+        column: f.column,
+        evidence: f.evidence,
+      })),
+    ),
+    // One entry per rule, with the explanation and a single prompt covering every location.
+    issues: report.issues.map((issue) => ({
+      ruleId: issue.ruleId,
+      severity: issue.severity,
+      title: issue.title,
+      locations: issue.findings.map((f) => `${f.file}:${f.line}`),
+      explain: issue.explain,
+      fix: issue.fix,
+      fixPrompt: issue.fixPrompt,
     })),
   };
   return `${JSON.stringify(out, null, 2)}\n`;

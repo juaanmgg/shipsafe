@@ -86,7 +86,7 @@ describe('SECRET-001 never leaks the secret', () => {
   it.each(['en', 'es'] as const)('fix and fixPrompt start with revoking the key (%s)', (lang) => {
     const text = secret001.text[lang];
     expect(text.fix).toMatch(/^1\. (Revoke|Revoca)/);
-    const prompt = text.fixPrompt(finding!);
+    const prompt = text.fixPrompt([finding!]);
     expect(prompt).toMatch(
       /^(Before changing any code, remind me to revoke|Antes de tocar el código, recuérdame que revoque)/,
     );

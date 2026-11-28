@@ -48,8 +48,17 @@ describe('vulnerable fixture', () => {
       'SUPA-001 src/lib/supabase.ts:4',
       'SUPA-002 supabase/migrations/20240101000000_init.sql:13',
     ]);
-    for (const f of json.findings) {
-      expect(f.title && f.explain && f.fix && f.fixPrompt).toBeTruthy();
+    // One issue (and one fix prompt) per rule, listing every location.
+    expect(
+      json.issues.map((i: { ruleId: string; locations: string[] }) => [i.ruleId, i.locations]),
+    ).toEqual([
+      ['SECRET-001', ['src/lib/ai.ts:1', 'src/lib/claude.ts:2']],
+      ['SUPA-001', ['src/lib/admin.ts:6', 'src/lib/supabase.ts:4']],
+      ['SUPA-002', ['supabase/migrations/20240101000000_init.sql:13']],
+    ]);
+    for (const issue of json.issues) {
+      expect(issue.title && issue.explain && issue.fix && issue.fixPrompt).toBeTruthy();
+      for (const loc of issue.locations) expect(issue.fixPrompt).toContain(loc);
     }
   });
 
@@ -62,6 +71,7 @@ describe('vulnerable fixture', () => {
     expect(out).toContain("What's wrong");
     expect(out).toContain('Prompt to fix it');
     expect(out).not.toContain('│');
+    expect(out.split('Prompt to fix it').length - 1).toBe(3);
   });
 
   it('speaks Spanish with --lang es', async () => {

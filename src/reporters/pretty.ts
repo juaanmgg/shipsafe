@@ -15,12 +15,12 @@ export interface PrettyOptions {
 
 /**
  * Word-wraps `text` to `width` columns, prefixing every line with `indent`.
- * Paragraphs that start with "1. " get a hanging indent so steps stay readable.
+ * Paragraphs that start with "1. " or "- " get a hanging indent so steps stay readable.
  */
 export function wrap(text: string, width: number, indent = ''): string[] {
   const out: string[] = [];
   for (const paragraph of text.split('\n')) {
-    const step = /^\d+\.\s/.exec(paragraph)?.[0];
+    const step = /^(?:\d+\.|-)\s/.exec(paragraph)?.[0];
     const rest = indent + (step ? ' '.repeat(step.length) : '');
     const max = Math.max(20, width - indent.length);
     let line = '';
@@ -79,36 +79,27 @@ export function renderPretty(report: Report, opts: PrettyOptions): string {
     }
   }
 
-  if (report.findings.length === 0) {
+  if (report.issues.length === 0) {
     push('', `  ${c.green('✔')} ${m.noFindings}`, '', c.dim(`  ${m.footerOk}`), '');
     return lines.join('\n');
   }
 
-  // Findings grouped by rule, most severe first (findings are already sorted)
-  const groups = new Map<string, Report['findings']>();
-  for (const f of report.findings) groups.set(f.ruleId, [...(groups.get(f.ruleId) ?? []), f]);
-
-  for (const [ruleId, findings] of groups) {
-    const first = findings[0]!;
+  for (const issue of report.issues) {
+    const sev = issue.severity;
     push('', c.dim('─'.repeat(width)), '');
     push(
-      ` ${sevColor[first.severity](` ${m.severity[first.severity].toUpperCase()} `)}  ${c.bold(ruleId)}  ${c.bold(first.title)}  ${c.dim(`(${m.locations(findings.length)})`)}`,
+      ` ${sevColor[sev](` ${m.severity[sev].toUpperCase()} `)}  ${c.bold(issue.ruleId)}  ${c.bold(issue.title)}  ${c.dim(`(${m.locations(issue.findings.length)})`)}`,
       '',
     );
-    for (const f of findings) {
+    for (const f of issue.findings) {
       push(`   ${c.cyan(`${f.file}:${f.line}`)}`);
       if (f.evidence) push(`     ${c.dim(f.evidence)}`);
     }
-    push('', `   ${c.bold(m.whatsWrong)}`, ...wrap(first.explain, width, '     '));
-    push('', `   ${c.bold(m.howToFix)}`, ...wrap(splitSteps(first.fix), width, '     '));
-    for (const f of findings) {
-      push(
-        '',
-        `   ${c.bold(m.fixPrompt)}${findings.length > 1 ? c.dim(`  ${f.file}:${f.line}`) : ''}`,
-      );
-      // Plain indentation only: no box characters, so the prompt can be copied as-is.
-      push(...wrap(f.fixPrompt, width, '     ').map((l) => c.magenta(l)));
-    }
+    push('', `   ${c.bold(m.whatsWrong)}`, ...wrap(issue.explain, width, '     '));
+    push('', `   ${c.bold(m.howToFix)}`, ...wrap(splitSteps(issue.fix), width, '     '));
+    // One prompt for every location. Plain indentation only, so it can be copied as-is.
+    push('', `   ${c.bold(m.fixPrompt)}`);
+    push(...wrap(issue.fixPrompt, width, '     ').map((l) => c.magenta(l)));
   }
 
   push('', c.dim('─'.repeat(width)), '');

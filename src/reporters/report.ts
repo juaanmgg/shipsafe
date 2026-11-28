@@ -2,6 +2,17 @@ import type { ScanResult, ScanFinding } from '../scanner.js';
 import { computeScore, summarize } from '../score.js';
 import type { Lang, Rule, Severity } from '../types.js';
 
+/** Every finding of one rule, with its texts and a single fix prompt for all locations. */
+export interface Issue {
+  ruleId: string;
+  severity: Severity;
+  title: string;
+  explain: string;
+  fix: string;
+  fixPrompt: string;
+  findings: ScanFinding[];
+}
+
 /** Scan result with every text resolved in one language. Shared by all reporters. */
 export interface Report {
   root: string;
@@ -10,11 +21,31 @@ export interface Report {
   score: number;
   summary: Record<Severity, number>;
   coverage: { ruleId: string; key: string; message: string }[];
-  findings: (ScanFinding & { title: string; explain: string; fix: string; fixPrompt: string })[];
+  /** One entry per rule with findings, most severe first. */
+  issues: Issue[];
 }
 
 export function buildReport(result: ScanResult, lang: Lang): Report {
   const byId = new Map<string, Rule>(result.rules.map((r) => [r.id, r]));
+
+  // Findings are already sorted by severity, so insertion order keeps issues sorted too.
+  const grouped = new Map<string, ScanFinding[]>();
+  for (const f of result.findings) grouped.set(f.ruleId, [...(grouped.get(f.ruleId) ?? []), f]);
+
+  const issues: Issue[] = [...grouped].map(([ruleId, findings]) => {
+    const rule = byId.get(ruleId)!;
+    const text = rule.text[lang];
+    return {
+      ruleId,
+      severity: rule.severity,
+      title: text.title,
+      explain: text.explain,
+      fix: text.fix,
+      fixPrompt: text.fixPrompt(findings),
+      findings,
+    };
+  });
+
   return {
     root: result.root,
     filesScanned: result.filesScanned,
@@ -25,15 +56,6 @@ export function buildReport(result: ScanResult, lang: Lang): Report {
       ...c,
       message: byId.get(c.ruleId)?.coverageText?.[lang][c.key] ?? c.key,
     })),
-    findings: result.findings.map((f) => {
-      const text = byId.get(f.ruleId)!.text[lang];
-      return {
-        ...f,
-        title: text.title,
-        explain: text.explain,
-        fix: text.fix,
-        fixPrompt: text.fixPrompt(f),
-      };
-    }),
+    issues,
   };
 }

@@ -1,6 +1,7 @@
 import { maskLine, maskSecret } from '../../mask.js';
 import type { Finding, Rule, SourceFile } from '../../types.js';
 import { isClientFile } from './client-files.js';
+import { at, bullets, detail as d } from '../shared/prompt.js';
 
 const ID = 'SUPA-001';
 const DASHBOARD = 'https://supabase.com/dashboard/project/_/settings/api-keys';
@@ -70,8 +71,6 @@ function check(file: SourceFile): Finding[] {
   return findings;
 }
 
-const d = (f: Finding, key: string) => f.details?.[key] ?? '';
-
 export const supa001: Rule = {
   id: ID,
   severity: 'critical',
@@ -95,15 +94,19 @@ export const supa001: Rule = {
         '3. Move anything that really needs admin rights to a Supabase Edge Function that reads ' +
         'SUPABASE_SERVICE_ROLE_KEY from the server environment (no VITE_/NEXT_PUBLIC_ prefix). ' +
         '4. Delete any VITE_/NEXT_PUBLIC_ service_role variable from your .env and your hosting settings.',
-      fixPrompt: (f) =>
+      fixPrompt: (fs) =>
         `Before changing any code, remind me to rotate my Supabase service_role key in the Supabase ` +
         `dashboard (${DASHBOARD}): create a new secret key and disable the exposed one ` +
         `(for the legacy JWT key, disable legacy keys or rotate the JWT secret). It has been shipped ` +
         `to the browser, so removing it from the code is not enough.\n` +
-        `Then fix the code. ${f.file} at line ${f.line} runs in the browser and uses the service_role ` +
-        (d(f, 'kind') === 'env'
-          ? `key through the public environment variable ${d(f, 'envVar')}.`
-          : `key, hardcoded in the file (it starts with ${d(f, 'masked')}).`) +
+        `Then fix the code. These files run in the browser and use the service_role key:\n` +
+        bullets(
+          fs.map((f) =>
+            d(f, 'kind') === 'env'
+              ? `${at(f)}: through the public environment variable ${d(f, 'envVar')}`
+              : `${at(f)}: hardcoded in the file (it starts with ${d(f, 'masked')})`,
+          ),
+        ) +
         `\nPlease:\n` +
         `1. Make the browser Supabase client use only the anon/publishable key ` +
         `(import.meta.env.VITE_SUPABASE_ANON_KEY or the NEXT_PUBLIC_ equivalent).\n` +
@@ -133,15 +136,19 @@ export const supa001: Rule = {
         'que lea SUPABASE_SERVICE_ROLE_KEY del entorno del servidor (sin prefijo VITE_/NEXT_PUBLIC_). ' +
         '4. Borra cualquier variable service_role con prefijo VITE_/NEXT_PUBLIC_ de tu .env y de la ' +
         'configuración de tu hosting.',
-      fixPrompt: (f) =>
+      fixPrompt: (fs) =>
         `Antes de tocar el código, recuérdame que rote la clave service_role de Supabase en el panel ` +
         `de Supabase (${DASHBOARD}): crear una clave secreta nueva y desactivar la expuesta ` +
         `(si es la clave legacy tipo JWT, desactivar las claves legacy o rotar el JWT secret). ` +
         `Se ha enviado al navegador, así que quitarla del código no es suficiente.\n` +
-        `Después arregla el código. ${f.file}, línea ${f.line}, se ejecuta en el navegador y usa la ` +
-        (d(f, 'kind') === 'env'
-          ? `clave service_role a través de la variable de entorno pública ${d(f, 'envVar')}.`
-          : `clave service_role escrita en el propio fichero (empieza por ${d(f, 'masked')}).`) +
+        `Después arregla el código. Estos ficheros se ejecutan en el navegador y usan la clave service_role:\n` +
+        bullets(
+          fs.map((f) =>
+            d(f, 'kind') === 'env'
+              ? `${at(f)}: a través de la variable de entorno pública ${d(f, 'envVar')}`
+              : `${at(f)}: escrita en el propio fichero (empieza por ${d(f, 'masked')})`,
+          ),
+        ) +
         `\nPor favor:\n` +
         `1. Haz que el cliente de Supabase del navegador use solo la clave anon/publishable ` +
         `(import.meta.env.VITE_SUPABASE_ANON_KEY o su equivalente NEXT_PUBLIC_).\n` +
