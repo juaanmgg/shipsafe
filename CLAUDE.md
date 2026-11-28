@@ -52,3 +52,13 @@ Creadores independientes y "vibe coders". Muchos no saben qué es RLS ni un sour
 - Cada regla nueva lleva tests. `npm test` debe pasar siempre antes de un commit.
 - Si algo es ambiguo o es una decisión de producto, pregunta en vez de suponer.
 - Código y comentarios en inglés; habla conmigo en español.
+
+## Roadmap y medición
+> Solo documentado: nada de esto está implementado todavía.
+
+- **Benchmark "antes/después del arreglo":** recopilar commits públicos que arreglan una clave expuesta o activan RLS. Para cada uno, vibescan debe **detectar** el fallo en el commit padre y **no detectar nada** de ese fallo en el commit del arreglo.
+  - Medir las dos cosas: tasa de detección (padres detectados / total) y falsos positivos (arreglos en los que sigue saltando / total).
+  - Indicar siempre el tamaño de la muestra junto a cada porcentaje (p. ej. "detecta 41/50 = 82 %").
+  - Igual que el corpus actual (`~/vibescan-corpus`, ver `scripts/scan-corpus.mjs`): código ajeno tratado como datos no confiables, fuera del repo, solo se escanea, nunca se instala ni se ejecuta.
+- **Hook de pre-commit:** ejecutar `npm test` y vibescan sobre su propio repo antes de cada commit, y bloquear el commit si fallan los tests o hay hallazgos critical/high. Los fixtures de `test/fixtures/` son vulnerables a propósito, así que habrá que excluirlos (p. ej. con un fichero de ignorados propio).
+- **`--online` con OSV.dev:** consultar CVE de las dependencias (lockfiles) en OSV.dev. Solo con el flag explícito; por defecto, cero llamadas de red. Enviar únicamente nombres y versiones de paquetes, nunca código ni rutas del usuario.
