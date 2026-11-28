@@ -7,8 +7,18 @@ import { runRule } from '../helpers/source.js';
 const M1 = 'supabase/migrations/20240101000000_init.sql';
 const M2 = 'supabase/migrations/20240102000000_more.sql';
 
-const tablesWithoutRls = (files: Record<string, string>) =>
-  runRule(supa002, files).findings.map((f) => `${f.details?.table} ${f.file}:${f.line}`);
+/** A browser file that talks to Supabase, which is what makes RLS matter. */
+const BROWSER_CLIENT = {
+  'src/lib/supabase.ts': "import { createClient } from '@supabase/supabase-js';",
+};
+
+const tablesWithoutRls = (
+  files: Record<string, string>,
+  client: Record<string, string> = BROWSER_CLIENT,
+) =>
+  runRule(supa002, { ...client, ...files }).findings.map(
+    (f) => `${f.details?.table} ${f.file}:${f.line}`,
+  );
 
 describe('SUPA-002 positives', () => {
   it('reports a table created without RLS, at the create table line', () => {
@@ -142,11 +152,91 @@ describe('SUPA-002 negatives', () => {
   });
 });
 
+describe('SUPA-002 only applies when Supabase is used from browser code', () => {
+  const NO_RLS = 'create table todos (id int);';
+
+  it.each([
+    ['supabase-js import', { 'src/db.ts': "import { createClient } from '@supabase/supabase-js'" }],
+    [
+      '@supabase/ssr browser client',
+      { 'lib/client.ts': "import { createBrowserClient } from '@supabase/ssr';" },
+    ],
+    ['require()', { 'src/db.js': "const { createClient } = require('@supabase/supabase-js');" }],
+    ['dynamic import', { 'src/db.js': "const sb = await import('@supabase/supabase-js');" }],
+    [
+      'CDN module import',
+      { 'src/db.js': "import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';" },
+    ],
+    [
+      'CDN script tag',
+      {
+        'index.html':
+          '<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>',
+      },
+    ],
+  ])('checks migrations with a %s', (_name, client) => {
+    expect(tablesWithoutRls({ [M1]: NO_RLS }, client)).toEqual([`public.todos ${M1}:1`]);
+  });
+
+  it('ignores a Knex project with plain Postgres migrations', () => {
+    const files = {
+      'knexfile.js': "module.exports = { client: 'pg', connection: process.env.DATABASE_URL };",
+      'src/db.js': "const knex = require('knex')(require('../knexfile'));",
+      'migrations/20240101_init.sql': NO_RLS,
+    };
+    expect(runRule(supa002, files)).toEqual({ findings: [] });
+  });
+
+  it('ignores a Diesel (Rust) project', () => {
+    const files = {
+      'Cargo.toml': '[dependencies]\ndiesel = { version = "2", features = ["postgres"] }',
+      'src/main.rs': 'use diesel::prelude::*;',
+      'migrations/2024-01-01-000000_create_todos/up.sql': NO_RLS,
+    };
+    expect(runRule(supa002, files)).toEqual({ findings: [] });
+  });
+
+  it('ignores Supabase used only from the server, and does not warn about coverage', () => {
+    const files = {
+      'package.json': '{ "dependencies": { "@supabase/supabase-js": "^2.45.0" } }',
+      'supabase/functions/admin/index.ts':
+        "import { createClient } from 'npm:@supabase/supabase-js@2';",
+      'server/db.ts': "import { createClient } from '@supabase/supabase-js';",
+      'app/api/todos/route.ts': "import { createServerClient } from '@supabase/ssr';",
+      [M1]: NO_RLS,
+    };
+    expect(runRule(supa002, files)).toEqual({ findings: [] });
+    const withoutMigrations = Object.fromEntries(
+      Object.entries(files).filter(([path]) => path !== M1),
+    );
+    expect(runRule(supa002, withoutMigrations)).toEqual({ findings: [] });
+  });
+
+  it('ignores Supabase used as plain Postgres through Prisma or Drizzle', () => {
+    const files = {
+      'prisma/schema.prisma': 'datasource db { provider = "postgresql" url = env("DATABASE_URL") }',
+      'src/lib/db.ts':
+        "import { PrismaClient } from '@prisma/client';\nimport { drizzle } from 'drizzle-orm/postgres-js';",
+      'supabase/migrations/20240101000000_init.sql': NO_RLS,
+    };
+    expect(runRule(supa002, files)).toEqual({ findings: [] });
+  });
+
+  it('ignores a mention of the package that is not an import', () => {
+    expect(
+      tablesWithoutRls(
+        { [M1]: NO_RLS },
+        { 'src/notes.ts': '// TODO: maybe use @supabase/supabase-js later' },
+      ),
+    ).toEqual([]);
+  });
+});
+
 describe('SUPA-002 coverage', () => {
   it('warns that RLS was not verified when a Supabase project has no SQL migrations', () => {
     const res = runRule(supa002, {
       'package.json': '{ "dependencies": { "@supabase/supabase-js": "^2.0.0" } }',
-      'src/main.ts': '',
+      ...BROWSER_CLIENT,
     });
     expect(res.findings).toEqual([]);
     expect(res.coverage).toEqual([{ ruleId: 'SUPA-002', key: 'no-sql-migrations' }]);
@@ -158,12 +248,13 @@ describe('SUPA-002 coverage', () => {
 
   it('does not warn when there are migrations', () => {
     const res = runRule(supa002, {
+      ...BROWSER_CLIENT,
       [M1]: 'create table t (id int);\nalter table t enable row level security;',
     });
     expect(res.coverage ?? []).toEqual([]);
   });
 
-  it('does not warn in projects that do not use Supabase', () => {
+  it('does not warn in projects that do not use Supabase from the browser', () => {
     const res = runRule(supa002, { 'package.json': '{ "dependencies": { "react": "^18" } }' });
     expect(res.coverage ?? []).toEqual([]);
   });
@@ -174,6 +265,7 @@ describe('SUPA-002 texts', () => {
     'a single fixPrompt lists every table and location (%s)',
     (lang) => {
       const { findings } = runRule(supa002, {
+        ...BROWSER_CLIENT,
         [M1]: 'create table todos (id int);\ncreate table notes (id int);',
       });
       const prompt = supa002.text[lang].fixPrompt(findings);

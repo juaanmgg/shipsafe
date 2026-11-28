@@ -114,7 +114,9 @@ describe('Supabase project without migrations', () => {
   it('shows the coverage warning next to a 100/100 score', async () => {
     const p = makeProject({
       'package.json': '{ "dependencies": { "@supabase/supabase-js": "^2.45.0" } }',
-      'src/lib/supabase.ts': 'export const url = import.meta.env.VITE_SUPABASE_URL;',
+      'src/lib/supabase.ts':
+        "import { createClient } from '@supabase/supabase-js';\n" +
+        'export const supabase = createClient(import.meta.env.VITE_SUPABASE_URL, import.meta.env.VITE_SUPABASE_ANON_KEY);',
     });
     cleanup = p.cleanup;
 

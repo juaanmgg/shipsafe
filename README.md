@@ -100,7 +100,7 @@ verified), the report says so right below the score. A 100/100 never hides what 
 | ---------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | SECRET-001 | critical | API keys written directly in the code: Anthropic, OpenAI, Stripe live, AWS and GitHub. Placeholders like `sk-xxxx` are ignored. The fix depends on where the key is: browser code must move the call to a backend, server code should read it from an environment variable. |
 | SUPA-001   | critical | The Supabase `service_role` (admin) key used in code that runs in the browser: hardcoded keys, `sb_secret_` keys, or public env vars such as `VITE_SUPABASE_SERVICE_ROLE_KEY`.                                                                                              |
-| SUPA-002   | high     | Tables in your Supabase SQL migrations that are created without `enable row level security` (or have it disabled later). Warns when there are no migrations to check.                                                                                                       |
+| SUPA-002   | high     | Tables in your Supabase SQL migrations that are created without `enable row level security` (or have it disabled later). Only checked when your browser code uses the Supabase SDK; warns when there are no migrations to check.                                            |
 
 More rules are planned: `.env` files not ignored by git, secrets in `VITE_*`/`NEXT_PUBLIC_*`
 variables, Firebase rules open to everyone, source maps in production builds and dangerous code

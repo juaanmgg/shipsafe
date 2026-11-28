@@ -1,4 +1,5 @@
 import type { Finding, Rule, SourceFile } from '../../types.js';
+import { usesSupabaseInBrowser } from '../shared/client-files.js';
 import { at, bullets } from '../shared/prompt.js';
 import { IDENT, QUALIFIED, inRanges, lineAt, parseQualified, prepareSql } from './sql.js';
 
@@ -6,15 +7,6 @@ const ID = 'SUPA-002';
 
 const isMigration = (path: string) =>
   path.endsWith('.sql') && (/(?:^|\/)supabase\//.test(path) || /(?:^|\/)migrations\//.test(path));
-
-/** Does the project use Supabase at all? Used to decide whether "no migrations" matters. */
-function usesSupabase(files: SourceFile[]): boolean {
-  return files.some(
-    (f) =>
-      /(?:^|\/)supabase\//.test(f.path) ||
-      (f.path.endsWith('package.json') && f.content.includes('"@supabase/')),
-  );
-}
 
 type Event =
   | { kind: 'create'; key: string; name: string; file: string; line: number; index: number }
@@ -135,11 +127,11 @@ export const supa002: Rule = {
   category: 'supabase',
   appliesTo: (file) => isMigration(file.path),
   check: ({ files, allFiles }) => {
+    // RLS only matters when the browser talks to the database directly through the Supabase SDK.
+    // Plain Postgres projects (Knex, Diesel, Prisma...) or server-only Supabase are not affected.
+    if (!usesSupabaseInBrowser(allFiles)) return { findings: [] };
     if (files.length === 0) {
-      return {
-        findings: [],
-        coverage: usesSupabase(allFiles) ? [{ ruleId: ID, key: 'no-sql-migrations' }] : [],
-      };
+      return { findings: [], coverage: [{ ruleId: ID, key: 'no-sql-migrations' }] };
     }
     return { findings: check(files) };
   },

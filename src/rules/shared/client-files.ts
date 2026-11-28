@@ -33,3 +33,25 @@ export function isClientFile(file: SourceFile): boolean {
 
 /** Env var prefixes that bundlers (Vite, Next.js, CRA, Expo, SvelteKit/Astro) copy into the website. */
 export const PUBLIC_ENV_PREFIX = String.raw`\b(?:VITE|NEXT_PUBLIC|REACT_APP|EXPO_PUBLIC|PUBLIC)_`;
+
+/**
+ * Imports of the Supabase browser SDKs: `from '@supabase/supabase-js'`, `require("@supabase/ssr")`,
+ * `import('@supabase/supabase-js')`, also with npm:/jsr: specifiers, versions or CDN URLs.
+ */
+const SUPABASE_SDK_IMPORT =
+  /(?:\bfrom\s*|\brequire\s*\(\s*|\bimport\s*\(\s*|\bimport\s+)['"`](?:npm:|jsr:|https?:\/\/[^'"`]*?\/)?@supabase\/(?:supabase-js|ssr)(?:@[^'"`/]*)?(?:\/[^'"`]*)?['"`]/;
+/** <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"> in a plain HTML page. */
+const SUPABASE_SDK_SCRIPT = /<script[^>]+src=['"][^'"]*@supabase\/supabase-js/i;
+
+/**
+ * True when some browser file talks to Supabase through its SDK. Only then is the database reachable
+ * from the website with the public key, which is what makes Row Level Security essential.
+ * Supabase used only on the server, or plain Postgres (Prisma, Drizzle, Knex, Diesel...), returns false.
+ */
+export function usesSupabaseInBrowser(files: SourceFile[]): boolean {
+  return files.some(
+    (f) =>
+      (isClientFile(f) && SUPABASE_SDK_IMPORT.test(f.content)) ||
+      (f.path.endsWith('.html') && SUPABASE_SDK_SCRIPT.test(f.content)),
+  );
+}
