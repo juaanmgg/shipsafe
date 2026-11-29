@@ -6,6 +6,7 @@
 //          [--rule SECRET-002] [--baseline path/to/previous/summary.json]
 //   --rule      take the review sample from this rule only
 //   --baseline  add a before/after comparison with a previous run
+//   --reviews   manual verdicts file for the precision section (default: scripts/corpus-reviews.json)
 //   corpusDir  folder whose sub-folders are apps (default: ~/vibescan-corpus/corpus/apps)
 //   outDir     where results go (default: ~/vibescan-corpus/results)
 //
@@ -17,6 +18,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSy
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { clopperPearson } from './lib/stats.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const CLI = join(REPO, 'dist', 'cli.js');
@@ -24,12 +26,20 @@ const CONCURRENCY = 8;
 const TIMEOUT_MS = 60_000;
 
 function parseArgs(argv) {
-  const opts = { sample: 20, seed: 42, rule: undefined, baseline: undefined, positional: [] };
+  const opts = {
+    sample: 20,
+    seed: 42,
+    rule: undefined,
+    baseline: undefined,
+    reviews: join(REPO, 'scripts', 'corpus-reviews.json'),
+    positional: [],
+  };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--sample') opts.sample = Number(argv[++i]);
     else if (argv[i] === '--seed') opts.seed = Number(argv[++i]);
     else if (argv[i] === '--rule') opts.rule = argv[++i];
     else if (argv[i] === '--baseline') opts.baseline = resolve(argv[++i]);
+    else if (argv[i] === '--reviews') opts.reviews = resolve(argv[++i]);
     else opts.positional.push(argv[i]);
   }
   const [
@@ -126,6 +136,40 @@ function describeDetails(details = {}) {
     .join(', ');
 }
 
+/** "critical 300, high 217" (only the severities that occur). */
+function severityMix(bySeverity) {
+  return Object.entries(bySeverity)
+    .filter(([, n]) => n > 0)
+    .map(([sv, n]) => `${sv} ${n}`)
+    .join(', ');
+}
+
+const pct1 = (x) => `${(100 * x).toFixed(1)}%`;
+
+/** Precision measured by hand on random samples, with exact 95% Clopper-Pearson intervals. */
+function precisionSection(reviewsPath) {
+  const lines = ['## Precisión revisada a mano (hand-reviewed precision)', ''];
+  if (!existsSync(reviewsPath)) {
+    return [...lines, `No reviews file at \`${reviewsPath}\`.`];
+  }
+  const { reviews = [] } = JSON.parse(readFileSync(reviewsPath, 'utf8'));
+  if (reviews.length === 0) return [...lines, 'No rule has been reviewed by hand yet.'];
+  lines.push(
+    'Precision = true positives / findings reviewed. The interval is the exact 95% binomial ' +
+      '(Clopper-Pearson) interval: with small samples it is wide on purpose.',
+    '',
+    '| Rule | Reviewed | True positives | Precision | 95% CI (Clopper-Pearson) | Date | Sample |',
+    '| --- | ---: | ---: | ---: | --- | --- | --- |',
+  );
+  for (const r of reviews) {
+    const { lower, upper } = clopperPearson(r.truePositives, r.reviewed);
+    lines.push(
+      `| ${r.ruleId} | ${r.reviewed} | ${r.truePositives} | ${r.truePositives}/${r.reviewed} = ${pct1(r.truePositives / r.reviewed)} | ${pct1(lower)} – ${pct1(upper)} | ${r.date ?? ''} | ${mdCell(r.sample ?? '')} |`,
+    );
+  }
+  return lines;
+}
+
 /** Before/after table against a previous summary.json. */
 function compareWithBaseline(current, baselinePath) {
   const before = JSON.parse(readFileSync(baselinePath, 'utf8'));
@@ -199,6 +243,11 @@ async function main() {
   let appsBlocking = 0;
   let scoreSum = 0;
   let scanned = 0;
+  const SEVERITIES = ['critical', 'high', 'medium', 'low'];
+  const zeroes = () => Object.fromEntries(SEVERITIES.map((sv) => [sv, 0]));
+  const findingsBySeverity = zeroes();
+  const appsByWorstSeverity = { ...zeroes(), none: 0 };
+  const scoreBuckets = { 100: 0, '70-99': 0, '41-69': 0, '0-40': 0 };
 
   apps.forEach((app, i) => {
     const { result, error } = scans[i];
@@ -214,6 +263,10 @@ async function main() {
     scanned++;
     m.apps++;
     scoreSum += result.score;
+    const sc = result.score;
+    scoreBuckets[sc === 100 ? '100' : sc >= 70 ? '70-99' : sc > 40 ? '41-69' : '0-40']++;
+    const worst = SEVERITIES.find((sv) => result.summary[sv] > 0) ?? 'none';
+    appsByWorstSeverity[worst]++;
     if (result.findings.length > 0) {
       appsWithFindings++;
       m.withFindings++;
@@ -222,16 +275,18 @@ async function main() {
     for (const c of result.coverage) coverage.set(c.message, (coverage.get(c.message) ?? 0) + 1);
     for (const f of result.findings) {
       allFindings.push({ app, ...f });
+      findingsBySeverity[f.severity]++;
       if (!perRule.has(f.ruleId)) {
         perRule.set(f.ruleId, {
-          severity: f.severity,
           title: f.title,
           findings: 0,
+          bySeverity: zeroes(),
           apps: new Set(),
         });
       }
       const r = perRule.get(f.ruleId);
       r.findings++;
+      r.bySeverity[f.severity]++;
       r.apps.add(app);
     }
   });
@@ -251,9 +306,12 @@ async function main() {
     appsWithCriticalOrHighPct: pct(appsBlocking, scanned),
     averageScore: scanned ? Math.round((10 * scoreSum) / scanned) / 10 : null,
     findingsTotal: allFindings.length,
+    findingsBySeverity,
+    appsByWorstSeverity,
+    scoreBuckets,
     rules: [...perRule].map(([ruleId, r]) => ({
       ruleId,
-      severity: r.severity,
+      bySeverity: r.bySeverity,
       title: r.title,
       findings: r.findings,
       apps: r.apps.size,
@@ -302,10 +360,30 @@ async function main() {
   );
   for (const r of summary.rules)
     md.push(
-      `| ${r.ruleId} ${mdCell(r.title)} | ${r.severity} | ${r.findings} | ${r.apps} | ${r.appsPct} |`,
+      `| ${r.ruleId} ${mdCell(r.title)} | ${severityMix(r.bySeverity)} | ${r.findings} | ${r.apps} | ${r.appsPct} |`,
     );
   if (summary.rules.length === 0) md.push('| (none) | | 0 | 0 | 0.0% |');
   md.push('');
+
+  md.push(
+    '## Severity distribution',
+    '',
+    '| Severity | Findings | % of findings | Apps whose worst finding is this | % of apps |',
+    '| --- | ---: | ---: | ---: | ---: |',
+  );
+  for (const sv of [...SEVERITIES, 'none']) {
+    const n = findingsBySeverity[sv];
+    md.push(
+      `| ${sv} | ${n ?? '—'} | ${n === undefined ? '—' : pct(n, allFindings.length)} | ${appsByWorstSeverity[sv]} | ${pct(appsByWorstSeverity[sv], scanned)} |`,
+    );
+  }
+  md.push('', '| Score | Apps | % of apps |', '| --- | ---: | ---: |');
+  for (const [bucket, n] of Object.entries(scoreBuckets)) {
+    md.push(`| ${bucket} | ${n} | ${pct(n, scanned)} |`);
+  }
+  md.push('');
+
+  md.push(...precisionSection(opts.reviews), '');
 
   if (coverage.size > 0) {
     md.push('## Not verified (coverage notes)', '', '| Note | Apps |', '| --- | ---: |');

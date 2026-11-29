@@ -1,0 +1,12 @@
+{
+  "description": "Manual verdicts on random samples of corpus findings (counts only, no corpus content). Used by scripts/scan-corpus.mjs for the 'Hand-reviewed precision' section.",
+  "reviews": [
+    {
+      "ruleId": "SECRET-002",
+      "reviewed": 20,
+      "truePositives": 20,
+      "date": "2026-11-28",
+      "sample": "20 random findings of SECRET-002 (seed 42) from the 500-app sample of harisec/vibe-coded-web-apps"
+    }
+  ]
+}
