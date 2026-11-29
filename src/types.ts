@@ -32,6 +32,11 @@ export interface Finding {
   evidence?: string;
   /** Extra values for the texts, e.g. { provider: 'OpenAI' } or { table: 'todos' }. */
   details?: Record<string, string>;
+  /**
+   * Severity of this particular finding, when it differs from the rule's. Never more severe than
+   * `Rule.severity`, which is the maximum the rule can report.
+   */
+  severity?: Severity;
 }
 
 /** Something a rule could not verify (e.g. no SQL migrations to check RLS). */
@@ -48,8 +53,8 @@ export interface RuleResult {
 
 export interface RuleText {
   title: string;
-  /** What is wrong and why it matters, in plain language. */
-  explain: string;
+  /** What is wrong and why it matters, in plain language. Can depend on the findings. */
+  explain: string | ((findings: Finding[]) => string);
   /** How to fix it, for every finding of the rule (it can depend on where they are). */
   fix: (findings: Finding[]) => string;
   /**
@@ -61,6 +66,7 @@ export interface RuleText {
 
 export interface Rule {
   id: string;
+  /** Maximum severity of the rule; single findings may be less severe (`Finding.severity`). */
   severity: Severity;
   category: Category;
   appliesTo: (file: SourceFile) => boolean;

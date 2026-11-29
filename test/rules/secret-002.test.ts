@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { secret002 } from '../../src/rules/secrets/secret-002-weak-app-secrets.js';
+import {
+  isLocalComposeFile,
+  secret002,
+} from '../../src/rules/secrets/secret-002-weak-app-secrets.js';
 import { scan } from '../../src/scanner.js';
 import { runRule } from '../helpers/source.js';
 
@@ -231,7 +234,8 @@ describe('SECRET-002 never shows the secret', () => {
   });
 
   it.each(['en', 'es'] as const)('explains that sessions can be forged (%s)', (lang) => {
-    expect(secret002.text[lang].explain).toMatch(
+    const explain = secret002.text[lang].explain as (fs: unknown[]) => string;
+    expect(explain([])).toMatch(
       /create a valid session for any user|crear una sesión válida de cualquier usuario/,
     );
   });
@@ -240,6 +244,50 @@ describe('SECRET-002 never shows the secret', () => {
     const signingOnly = findings({ 'src/auth.ts': "const JWT_SECRET = 'secret';" });
     expect(secret002.text.en.fix(signingOnly)).not.toContain('admin');
     expect(secret002.text.en.fixPrompt(signingOnly)).not.toContain('admin password:');
+  });
+});
+
+describe('SECRET-002 severity', () => {
+  const sev = (path: string, code: string) => one(path, code).severity;
+
+  it('is critical for weak (public, well-known) values and high for short or hardcoded ones', () => {
+    expect(sev('src/auth.ts', "const JWT_SECRET = 'secret';")).toBe('critical');
+    expect(sev('src/auth.ts', "const JWT_SECRET = 'abc123xyz';")).toBe('high');
+    expect(sev('src/auth.ts', `const JWT_SECRET = '${LONG_FAKE}';`)).toBe('high');
+  });
+
+  it('caps local docker-compose files at high, but not prod ones or Dockerfiles', () => {
+    expect(sev('docker-compose.yml', '  - JWT_SECRET=changeme')).toBe('high');
+    expect(sev('docker-compose.dev.yaml', '  - JWT_SECRET=changeme')).toBe('high');
+    expect(sev('compose.yaml', '  - JWT_SECRET=changeme')).toBe('high');
+    expect(sev('docker-compose.prod.yml', '  - JWT_SECRET=changeme')).toBe('critical');
+    expect(sev('deploy/docker-compose.production.yml', '  - JWT_SECRET=changeme')).toBe('critical');
+    expect(sev('Dockerfile', 'ENV JWT_SECRET=changeme')).toBe('critical');
+    expect(sev('docker-compose.yml', `  - JWT_SECRET=${LONG_FAKE}`)).toBe('high');
+  });
+
+  it('recognizes compose file names', () => {
+    expect(isLocalComposeFile('docker-compose.yml')).toBe(true);
+    expect(isLocalComposeFile('infra/docker-compose.override.yml')).toBe(true);
+    expect(isLocalComposeFile('docker-compose.prod.yml')).toBe(false);
+    expect(isLocalComposeFile('config/app.yml')).toBe(false);
+  });
+
+  it.each([
+    [
+      'en',
+      'If you only use this file locally, the risk is low; if you deploy with it, anyone can forge sessions.',
+    ],
+    [
+      'es',
+      'Si solo usas este fichero en local, el riesgo es bajo; si despliegas con él, cualquiera puede falsificar sesiones.',
+    ],
+  ] as const)('adds the local-vs-deploy note only for compose files (%s)', (lang, note) => {
+    const explain = secret002.text[lang].explain as (fs: unknown[]) => string;
+    const compose = findings({ 'docker-compose.yml': '  - JWT_SECRET=changeme' });
+    expect(explain(compose)).toContain(`docker-compose.yml: ${note}`);
+    const dockerfile = findings({ Dockerfile: 'ENV JWT_SECRET=changeme' });
+    expect(explain(dockerfile)).not.toContain(note);
   });
 });
 

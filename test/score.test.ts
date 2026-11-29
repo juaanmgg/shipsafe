@@ -23,6 +23,11 @@ describe('computeScore', () => {
     expect(computeScore([f('A', 'critical'), f('B', 'critical'), f('C', 'high')])).toBe(25);
   });
 
+  it('penalizes a rule with mixed severities by its most severe finding', () => {
+    expect(computeScore([f('A', 'high'), f('A', 'critical'), f('A', 'high')])).toBe(CRITICAL_CAP);
+    expect(computeScore([f('A', 'low'), f('A', 'high')])).toBe(85);
+  });
+
   it('never goes below 0', () => {
     const many = Array.from({ length: 10 }, (_, i) => f(`R${i}`, 'critical'));
     expect(computeScore(many)).toBe(0);

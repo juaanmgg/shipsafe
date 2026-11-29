@@ -92,7 +92,9 @@ export function renderPretty(report: Report, opts: PrettyOptions): string {
       '',
     );
     for (const f of issue.findings) {
-      push(`   ${c.cyan(`${f.file}:${f.line}`)}`);
+      // When the locations of one rule differ in severity, label the less severe ones.
+      const tag = f.severity !== sev ? `  ${sevColor[f.severity](m.severity[f.severity])}` : '';
+      push(`   ${c.cyan(`${f.file}:${f.line}`)}${tag}`);
       if (f.evidence) push(`     ${c.dim(f.evidence)}`);
     }
     push('', `   ${c.bold(m.whatsWrong)}`, ...wrap(issue.explain, width, '     '));

@@ -27,7 +27,14 @@ export async function scan(path: string, rules: Rule[] = defaultRules): Promise<
   const coverage: CoverageNote[] = [];
   for (const rule of rules) {
     const result = rule.check({ root, files: files.filter(rule.appliesTo), allFiles: files });
-    for (const f of result.findings) findings.push({ ...f, severity: rule.severity });
+    for (const f of result.findings) {
+      // A finding can lower the rule's severity, never raise it.
+      const severity =
+        f.severity && severityRank(f.severity) > severityRank(rule.severity)
+          ? f.severity
+          : rule.severity;
+      findings.push({ ...f, severity });
+    }
     coverage.push(...(result.coverage ?? []));
   }
 

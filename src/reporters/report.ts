@@ -1,6 +1,7 @@
 import type { ScanResult, ScanFinding } from '../scanner.js';
 import { computeScore, summarize } from '../score.js';
 import type { Lang, Rule, Severity } from '../types.js';
+import { SEVERITIES } from '../types.js';
 
 /** Every finding of one rule, with its texts and a single fix prompt for all locations. */
 export interface Issue {
@@ -35,11 +36,14 @@ export function buildReport(result: ScanResult, lang: Lang): Report {
   const issues: Issue[] = [...grouped].map(([ruleId, findings]) => {
     const rule = byId.get(ruleId)!;
     const text = rule.text[lang];
+    // The issue is as severe as its most severe finding.
+    const severity =
+      SEVERITIES.find((s) => findings.some((f) => f.severity === s)) ?? rule.severity;
     return {
       ruleId,
-      severity: rule.severity,
+      severity,
       title: text.title,
-      explain: text.explain,
+      explain: typeof text.explain === 'function' ? text.explain(findings) : text.explain,
       fix: text.fix(findings),
       fixPrompt: text.fixPrompt(findings),
       findings,

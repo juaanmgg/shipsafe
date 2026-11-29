@@ -18,8 +18,14 @@ export function summarize(findings: Scored[]): Record<Severity, number> {
 }
 
 export function computeScore(findings: Scored[]): number {
+  // Each rule is penalized once, by its most severe finding.
   const ruleSeverity = new Map<string, Severity>();
-  for (const f of findings) ruleSeverity.set(f.ruleId, f.severity);
+  for (const f of findings) {
+    const current = ruleSeverity.get(f.ruleId);
+    if (!current || SEVERITIES.indexOf(f.severity) < SEVERITIES.indexOf(current)) {
+      ruleSeverity.set(f.ruleId, f.severity);
+    }
+  }
 
   let score = 100;
   for (const severity of ruleSeverity.values()) score -= PENALTY[severity];

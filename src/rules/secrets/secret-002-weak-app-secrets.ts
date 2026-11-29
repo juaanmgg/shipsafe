@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { maskLine, maskSecret } from '../../mask.js';
-import type { Finding, Rule, SourceFile } from '../../types.js';
+import type { Finding, Rule, Severity, SourceFile } from '../../types.js';
 import { at, bullets, detail as d } from '../shared/prompt.js';
 
 const ID = 'SECRET-002';
@@ -218,6 +218,22 @@ const YAML = /\.ya?ml$/;
 const TOP_LEVEL_KEY = /^([A-Za-z_][\w-]*):\s*(?:#.*)?$/;
 const DEV_SECTION = /^(?:development|dev|test|testing|local)$/i;
 
+/**
+ * docker-compose files are often only used to run the app locally, so they are reported as high at
+ * most. Files whose name says "prod" are deployment files and keep the full severity. Dockerfiles
+ * have no exception: an ENV line is baked into the image.
+ */
+export function isLocalComposeFile(path: string): boolean {
+  const name = path.split('/').pop() ?? '';
+  return /^(?:docker-)?compose[^/]*\.ya?ml$/i.test(name) && !/prod/i.test(name);
+}
+
+/** weak (a public, well-known value) → critical; short or hardcoded → high. */
+function severityOf(path: string, s: Strength): Severity {
+  if (s === 'weak' && !isLocalComposeFile(path)) return 'critical';
+  return 'high';
+}
+
 function check(file: SourceFile): Finding[] {
   const unquoted = isUnquotedConfig(file.path);
   const yaml = YAML.test(file.path);
@@ -232,16 +248,18 @@ function check(file: SourceFile): Finding[] {
     }
     if (COMMENT.test(line) || line.length > 500) return;
     for (const m of matchesOnLine(line, unquoted)) {
+      const s = strength(m.value);
       findings.push({
         ruleId: ID,
         file: file.path,
         line: i + 1,
         column: m.column,
+        severity: severityOf(file.path, s),
         evidence: maskValueAt(line, m.value, m.valueIndex),
         details: {
           name: m.name,
           kind: m.kind,
-          strength: strength(m.value),
+          strength: s,
           length: String(m.value.length),
         },
       });
@@ -271,23 +289,40 @@ const label = (f: Finding, lang: 'en' | 'es') => {
 const names = (fs: Finding[]) =>
   [...new Set(fs.map((f) => d(f, 'name')))].filter((n) => /^[A-Za-z_][\w]*$/.test(n));
 const hasPassword = (fs: Finding[]) => fs.some((f) => d(f, 'kind') === 'password');
+const composeFiles = (fs: Finding[]) => [
+  ...new Set(fs.filter((f) => isLocalComposeFile(f.file)).map((f) => f.file)),
+];
+
+const EXPLAIN_EN =
+  'Your app uses this secret to sign login sessions and tokens: it is the proof that a user ' +
+  'really logged in. Anyone who knows it can create a valid session for any user, including ' +
+  'the admin, without knowing their password. Values like "secret" or "changeme" are in ' +
+  'thousands of tutorials and are the first thing attackers try, and a secret written in the ' +
+  'code is known by anyone who sees the code. A default admin password is the same problem: ' +
+  'anyone who guesses it is in.';
+const EXPLAIN_ES =
+  'Tu app usa este secreto para firmar las sesiones y los tokens de login: es la prueba de que ' +
+  'un usuario ha iniciado sesión de verdad. Quien lo conozca puede crear una sesión válida de ' +
+  'cualquier usuario, incluido el administrador, sin saber su contraseña. Valores como "secret" ' +
+  'o "changeme" aparecen en miles de tutoriales y son lo primero que prueba un atacante, y un ' +
+  'secreto escrito en el código lo conoce cualquiera que vea el código. Una contraseña de ' +
+  'administrador por defecto es el mismo problema: quien la adivine, entra.';
 
 export const secret002: Rule = {
   id: ID,
-  severity: 'high',
+  severity: 'critical', // weak values; short/hardcoded ones and local compose files are high
   category: 'secrets',
   appliesTo,
   check: ({ files }) => ({ findings: files.flatMap(check) }),
   text: {
     en: {
       title: 'Weak or hardcoded app secret (sessions, login tokens, admin password)',
-      explain:
-        'Your app uses this secret to sign login sessions and tokens: it is the proof that a user ' +
-        'really logged in. Anyone who knows it can create a valid session for any user, including ' +
-        'the admin, without knowing their password. Values like "secret" or "changeme" are in ' +
-        'thousands of tutorials and are the first thing attackers try, and a secret written in the ' +
-        'code is known by anyone who sees the code. A default admin password is the same problem: ' +
-        'anyone who guesses it is in.',
+      explain: (fs) => {
+        const compose = composeFiles(fs);
+        return compose.length === 0
+          ? EXPLAIN_EN
+          : `${EXPLAIN_EN}\n${compose.join(', ')}: If you only use this file locally, the risk is low; if you deploy with it, anyone can forge sessions.`;
+      },
       fix: (fs) =>
         [
           '1. Generate a long random secret (for example: openssl rand -base64 48).',
@@ -325,13 +360,12 @@ export const secret002: Rule = {
     es: {
       title:
         'Secreto de la app débil o escrito en el código (sesiones, tokens de login, contraseña de admin)',
-      explain:
-        'Tu app usa este secreto para firmar las sesiones y los tokens de login: es la prueba de que ' +
-        'un usuario ha iniciado sesión de verdad. Quien lo conozca puede crear una sesión válida de ' +
-        'cualquier usuario, incluido el administrador, sin saber su contraseña. Valores como "secret" ' +
-        'o "changeme" aparecen en miles de tutoriales y son lo primero que prueba un atacante, y un ' +
-        'secreto escrito en el código lo conoce cualquiera que vea el código. Una contraseña de ' +
-        'administrador por defecto es el mismo problema: quien la adivine, entra.',
+      explain: (fs) => {
+        const compose = composeFiles(fs);
+        return compose.length === 0
+          ? EXPLAIN_ES
+          : `${EXPLAIN_ES}\n${compose.join(', ')}: Si solo usas este fichero en local, el riesgo es bajo; si despliegas con él, cualquiera puede falsificar sesiones.`;
+      },
       fix: (fs) =>
         [
           '1. Genera un secreto aleatorio largo (por ejemplo: openssl rand -base64 48).',

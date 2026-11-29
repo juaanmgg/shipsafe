@@ -110,6 +110,32 @@ describe('clean fixture', () => {
   });
 });
 
+describe('per-finding severity (SECRET-002)', () => {
+  it('reports weak values as critical, local compose as high, and labels mixed locations', async () => {
+    const p = makeProject({
+      'src/auth.js': "const JWT_SECRET = process.env.JWT_SECRET || 'changeme';",
+      'docker-compose.yml': 'services:\n  api:\n    environment:\n      - JWT_SECRET=changeme',
+    });
+    cleanup = p.cleanup;
+
+    const json = JSON.parse((await cli([p.root, '--json'])).out);
+    expect(json.summary).toEqual({ critical: 1, high: 1, medium: 0, low: 0 });
+    expect(
+      json.findings.map((f: { file: string; severity: string }) => [f.file, f.severity]),
+    ).toEqual([
+      ['src/auth.js', 'critical'],
+      ['docker-compose.yml', 'high'],
+    ]);
+    expect(json.issues[0].severity).toBe('critical');
+    expect(json.score).toBe(40);
+
+    const { out } = await cli([p.root]);
+    expect(out).toContain(' CRITICAL ');
+    expect(out).toMatch(/docker-compose\.yml:4 {2}high/);
+    expect(out).toContain('If you only use this file locally, the risk is low');
+  });
+});
+
 describe('Supabase project without migrations', () => {
   it('shows the coverage warning next to a 100/100 score', async () => {
     const p = makeProject({
