@@ -291,6 +291,64 @@ describe('SECRET-002 severity', () => {
   });
 });
 
+describe('SECRET-002 fallback defaults', () => {
+  it.each([
+    ['src/auth.js', "const s = process.env.JWT_SECRET || 'changeme';"],
+    ['src/auth.ts', 'const s = process.env.SESSION_SECRET ?? "changeme";'],
+    ['app/config.py', "SECRET_KEY = os.getenv('SECRET_KEY', 'changeme')"],
+    ['app/config.py', "SECRET_KEY = os.environ.get('SECRET_KEY') or 'changeme'"],
+    ['config/app.php', "'key' => env('APP_KEY', 'changeme'),"],
+    ['docker-compose.yml', '      JWT_SECRET: ${JWT_SECRET:-changeme}'],
+  ])('marks %s as a fallback: %s', (path, code) => {
+    expect(one(path, code).details?.fallback).toBe('true');
+  });
+
+  it.each([
+    ['src/auth.ts', "const JWT_SECRET = 'changeme';"],
+    ['.env', 'JWT_SECRET=changeme'],
+    ['src/token.js', "jwt.sign(payload, 'changeme')"],
+  ])('does not mark plain literals as fallbacks: %s', (path, code) => {
+    expect(one(path, code).details?.fallback).toBe('false');
+  });
+
+  describe.each([
+    [
+      'en',
+      /must stop immediately with a clear error/,
+      /Do not use any fallback instead/,
+      /default used when the variable is missing/,
+    ],
+    [
+      'es',
+      /debe pararse en ese momento con un error claro/,
+      /No uses ningún valor de reserva/,
+      /valor por defecto si falta la variable/,
+    ],
+  ] as const)('%s prompt', (lang, failFast, noFallback, label) => {
+    const prompt = secret002.text[lang].fixPrompt;
+
+    it('asks the app to fail at startup, with no fallback, and lists those places', () => {
+      const fs = findings({
+        'src/auth.js': "const s = process.env.JWT_SECRET || 'changeme';",
+        'src/session.js': "const SESSION_SECRET = 'keyboard cat';",
+      });
+      const text = prompt(fs);
+      expect(text).toMatch(failFast);
+      expect(text).toMatch(noFallback);
+      expect(text).toMatch(label);
+      // The fail-fast step lists only the fallback location.
+      const step = text.slice(text.indexOf('\n2. '), text.search(failFast));
+      expect(step).toContain('src/auth.js:1 (JWT_SECRET)');
+      expect(step).not.toContain('src/session.js');
+    });
+
+    it('does not add the fail-fast step when there are no fallbacks', () => {
+      const text = prompt(findings({ 'src/session.js': "const SESSION_SECRET = 'keyboard cat';" }));
+      expect(text).not.toMatch(failFast);
+    });
+  });
+});
+
 describe('SECRET-002 on the fixtures', () => {
   it('finds nothing in either fixture', async () => {
     for (const dir of [

@@ -179,27 +179,39 @@ interface Match {
   column: number;
   /** Index of the value in the line, so only that occurrence is masked. */
   valueIndex: number;
+  /** The value is a default used when an environment variable is missing. */
+  fallback: boolean;
 }
 
 function matchesOnLine(line: string, unquoted: boolean): Match[] {
   const out: Match[] = [];
-  const add = (m: RegExpMatchArray, name: string, value: string, kind = secretKind(name)) => {
+  const add = (
+    m: RegExpMatchArray,
+    name: string,
+    value: string,
+    fallback = false,
+    kind = secretKind(name),
+  ) => {
     if (!kind || isNotALiteral(value, name)) return;
     // Every pattern ends with the value (plus a closing quote or brace), so search from the end.
     const valueIndex = m.index! + m[0].lastIndexOf(value);
-    out.push({ name, value, kind, column: m.index! + 1, valueIndex });
+    out.push({ name, value, kind, column: m.index! + 1, valueIndex, fallback });
   };
 
-  for (const m of line.matchAll(ENV_FALLBACK)) add(m, m[1] ?? m[2] ?? m[3] ?? '', m[5] ?? '');
+  // Fallback patterns first, so a value matched twice keeps the fallback flag.
+  for (const m of line.matchAll(ENV_FALLBACK)) {
+    add(m, m[1] ?? m[2] ?? m[3] ?? '', m[5] ?? '', true);
+  }
+  for (const m of line.matchAll(SHELL_DEFAULT)) add(m, m[1]!, m[2]!, true);
   for (const m of line.matchAll(ASSIGN)) add(m, m[1]!, m[3] ?? '');
-  for (const m of line.matchAll(SHELL_DEFAULT)) add(m, m[1]!, m[2]!);
   if (unquoted) {
     const m = UNQUOTED.exec(line);
     if (m) add(m, m[1]!, m[2]!);
   }
-  for (const m of line.matchAll(JWT_CALL)) add(m, 'jwt.sign', m[2] ?? '', 'signing');
-  for (const m of line.matchAll(SESSION_CALL))
-    add(m, 'session secret', m[2] ?? m[4] ?? '', 'signing');
+  for (const m of line.matchAll(JWT_CALL)) add(m, 'jwt.sign', m[2] ?? '', false, 'signing');
+  for (const m of line.matchAll(SESSION_CALL)) {
+    add(m, 'session secret', m[2] ?? m[4] ?? '', false, 'signing');
+  }
 
   // The same value can be matched by two patterns (e.g. ASSIGN and ENV_FALLBACK).
   const seen = new Set<string>();
@@ -261,6 +273,7 @@ function check(file: SourceFile): Finding[] {
           kind: m.kind,
           strength: s,
           length: String(m.value.length),
+          fallback: String(m.fallback),
         },
       });
     }
@@ -270,7 +283,17 @@ function check(file: SourceFile): Finding[] {
 
 // ------------------------------------------------------------------ texts
 
+const isFallback = (f: Finding) => d(f, 'fallback') === 'true';
+
 const label = (f: Finding, lang: 'en' | 'es') => {
+  const base = strengthLabel(f, lang);
+  if (!isFallback(f)) return base;
+  return lang === 'en'
+    ? `default used when the variable is missing, ${base}`
+    : `valor por defecto si falta la variable, ${base}`;
+};
+
+const strengthLabel = (f: Finding, lang: 'en' | 'es') => {
   const s = d(f, 'strength');
   if (lang === 'en') {
     return s === 'weak'
@@ -308,6 +331,86 @@ const EXPLAIN_ES =
   'secreto escrito en el código lo conoce cualquiera que vea el código. Una contraseña de ' +
   'administrador por defecto es el mismo problema: quien la adivine, entra.';
 
+const numbered = (steps: string[]) => steps.map((st, i) => `${i + 1}. ${st}`).join('\n');
+const varList = (fs: Finding[]) => (names(fs).length ? ` (${names(fs).join(', ')})` : '');
+
+function fixPromptEn(fs: Finding[]): string {
+  const fallbacks = fs.filter(isFallback);
+  const steps = [
+    'Remove the literal values and read each secret from an environment variable' +
+      `${varList(fs)}.`,
+  ];
+  if (fallbacks.length > 0) {
+    steps.push(
+      'These places read the variable but fall back to a hardcoded value when it is missing:\n' +
+        bullets(fallbacks.map((f) => `${at(f)} (${d(f, 'name')})`)) +
+        '\nRemove the fallback completely. When the app starts, if the variable is missing or ' +
+        'empty it must stop immediately with a clear error, for example "JWT_SECRET is not set. ' +
+        'Generate one with: openssl rand -base64 48". Do not use any fallback instead: no other ' +
+        'default, no empty string and no secret generated at startup.',
+    );
+  }
+  steps.push(
+    'Tell me the command to generate a random secret of at least 32 bytes (for example ' +
+      '"openssl rand -base64 48") and where to set it locally (.env, which must be in .gitignore) ' +
+      'and in my hosting provider. Add the variable names without values to .env.example.',
+    'If the app is already published, remind me to set a NEW random value in production ' +
+      '(rotate it), because the old one must be considered public. Explain that this logs everyone out.',
+  );
+  if (hasPassword(fs)) {
+    steps.push(
+      'Remove any default admin password: create the admin user from an environment variable or a ' +
+        'one-time setup step, and never ship a known password.',
+    );
+  }
+  return (
+    'My app has weak or hardcoded secrets that are used to sign sessions/login tokens or as ' +
+    'admin passwords. Anyone who knows them can log in as any user. They are here:\n' +
+    bullets(fs.map((f) => `${at(f)}: ${d(f, 'name')} (${label(f, 'en')})`)) +
+    `\nPlease:\n${numbered(steps)}\n` +
+    'Do not write any real or example secret values in the code.'
+  );
+}
+
+function fixPromptEs(fs: Finding[]): string {
+  const fallbacks = fs.filter(isFallback);
+  const steps = [
+    'Elimina los valores literales y lee cada secreto de una variable de entorno' +
+      `${varList(fs)}.`,
+  ];
+  if (fallbacks.length > 0) {
+    steps.push(
+      'En estos sitios se lee la variable, pero si falta se usa un valor escrito en el código:\n' +
+        bullets(fallbacks.map((f) => `${at(f)} (${d(f, 'name')})`)) +
+        '\nElimina ese valor de reserva por completo. Al arrancar, si la variable no existe o está ' +
+        'vacía, la app debe pararse en ese momento con un error claro, por ejemplo "JWT_SECRET no ' +
+        'está configurado. Genera uno con: openssl rand -base64 48". No uses ningún valor de reserva ' +
+        'en su lugar: ni otro valor por defecto, ni una cadena vacía, ni un secreto generado al arrancar.',
+    );
+  }
+  steps.push(
+    'Dime el comando para generar un secreto aleatorio de al menos 32 bytes (por ejemplo ' +
+      '"openssl rand -base64 48") y dónde configurarlo en local (.env, que debe estar en .gitignore) ' +
+      'y en mi hosting. Añade los nombres de las variables sin valor a .env.example.',
+    'Si la app ya está publicada, recuérdame que ponga un valor aleatorio NUEVO en producción ' +
+      '(rotarlo), porque el antiguo hay que darlo por público. Explica que esto cierra la sesión de todo el mundo.',
+  );
+  if (hasPassword(fs)) {
+    steps.push(
+      'Quita cualquier contraseña de administrador por defecto: crea el usuario admin desde una ' +
+        'variable de entorno o un paso de instalación único, y no publiques nunca una contraseña conocida.',
+    );
+  }
+  return (
+    'Mi app tiene secretos débiles o escritos en el código que se usan para firmar sesiones o ' +
+    'tokens de login, o como contraseñas de administrador. Quien los conozca puede entrar como ' +
+    'cualquier usuario. Están aquí:\n' +
+    bullets(fs.map((f) => `${at(f)}: ${d(f, 'name')} (${label(f, 'es')})`)) +
+    `\nPor favor:\n${numbered(steps)}\n` +
+    'No escribas en el código ningún secreto, ni real ni de ejemplo.'
+  );
+}
+
 export const secret002: Rule = {
   id: ID,
   severity: 'critical', // weak values; short/hardcoded ones and local compose files are high
@@ -337,25 +440,7 @@ export const secret002: Rule = {
               ]
             : []),
         ].join(' '),
-      fixPrompt: (fs) =>
-        'My app has weak or hardcoded secrets that are used to sign sessions/login tokens or as ' +
-        'admin passwords. Anyone who knows them can log in as any user. They are here:\n' +
-        bullets(fs.map((f) => `${at(f)}: ${d(f, 'name')} (${label(f, 'en')})`)) +
-        '\nPlease:\n' +
-        '1. Remove the literal values and the fallback defaults (like process.env.X || "secret" or ' +
-        `os.getenv("X", "dev")) and read each secret from an environment variable` +
-        (names(fs).length ? ` (${names(fs).join(', ')})` : '') +
-        '. If the variable is missing, the app must stop with a clear error instead of using a default.\n' +
-        '2. Tell me the command to generate a random secret of at least 32 bytes (for example ' +
-        '"openssl rand -base64 48") and where to set it locally (.env, which must be in .gitignore) ' +
-        'and in my hosting provider. Add the variable names without values to .env.example.\n' +
-        '3. If the app is already published, remind me to set a NEW random value in production ' +
-        '(rotate it), because the old one must be considered public. Explain that this logs everyone out.\n' +
-        (hasPassword(fs)
-          ? '4. Remove any default admin password: create the admin user from an environment ' +
-            'variable or a one-time setup step, and never ship a known password.\n'
-          : '') +
-        'Do not write any real or example secret values in the code.',
+      fixPrompt: fixPromptEn,
     },
     es: {
       title:
@@ -381,26 +466,7 @@ export const secret002: Rule = {
               ]
             : []),
         ].join(' '),
-      fixPrompt: (fs) =>
-        'Mi app tiene secretos débiles o escritos en el código que se usan para firmar sesiones o ' +
-        'tokens de login, o como contraseñas de administrador. Quien los conozca puede entrar como ' +
-        'cualquier usuario. Están aquí:\n' +
-        bullets(fs.map((f) => `${at(f)}: ${d(f, 'name')} (${label(f, 'es')})`)) +
-        '\nPor favor:\n' +
-        '1. Elimina los valores literales y los valores por defecto (como process.env.X || "secret" u ' +
-        `os.getenv("X", "dev")) y lee cada secreto de una variable de entorno` +
-        (names(fs).length ? ` (${names(fs).join(', ')})` : '') +
-        '. Si la variable no existe, la app debe parar con un error claro en vez de usar un valor por defecto.\n' +
-        '2. Dime el comando para generar un secreto aleatorio de al menos 32 bytes (por ejemplo ' +
-        '"openssl rand -base64 48") y dónde configurarlo en local (.env, que debe estar en .gitignore) ' +
-        'y en mi hosting. Añade los nombres de las variables sin valor a .env.example.\n' +
-        '3. Si la app ya está publicada, recuérdame que ponga un valor aleatorio NUEVO en producción ' +
-        '(rotarlo), porque el antiguo hay que darlo por público. Explica que esto cierra la sesión de todo el mundo.\n' +
-        (hasPassword(fs)
-          ? '4. Quita cualquier contraseña de administrador por defecto: crea el usuario admin desde ' +
-            'una variable de entorno o un paso de instalación único, y no publiques nunca una contraseña conocida.\n'
-          : '') +
-        'No escribas en el código ningún secreto, ni real ni de ejemplo.',
+      fixPrompt: fixPromptEs,
     },
   },
 };
