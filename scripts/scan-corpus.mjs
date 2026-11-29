@@ -5,6 +5,8 @@
 // Usage: npm run build && node scripts/scan-corpus.mjs [corpusDir] [outDir] [--sample 20] [--seed 42]
 //          [--rule SECRET-002] [--baseline path/to/previous/summary.json]
 //   --rule      take the review sample from this rule only
+//   --per-rule  take a separate review sample of --sample findings from every rule
+//   --no-models skip the "by model" table (for corpora whose folder names are not model-N)
 //   --baseline  add a before/after comparison with a previous run
 //   --reviews   manual verdicts file for the precision section (default: scripts/corpus-reviews.json)
 //   corpusDir  folder whose sub-folders are apps (default: ~/vibescan-corpus/corpus/apps)
@@ -30,6 +32,8 @@ function parseArgs(argv) {
     sample: 20,
     seed: 42,
     rule: undefined,
+    perRule: false,
+    noModels: false,
     baseline: undefined,
     reviews: join(REPO, 'scripts', 'corpus-reviews.json'),
     positional: [],
@@ -38,6 +42,8 @@ function parseArgs(argv) {
     if (argv[i] === '--sample') opts.sample = Number(argv[++i]);
     else if (argv[i] === '--seed') opts.seed = Number(argv[++i]);
     else if (argv[i] === '--rule') opts.rule = argv[++i];
+    else if (argv[i] === '--per-rule') opts.perRule = true;
+    else if (argv[i] === '--no-models') opts.noModels = true;
     else if (argv[i] === '--baseline') opts.baseline = resolve(argv[++i]);
     else if (argv[i] === '--reviews') opts.reviews = resolve(argv[++i]);
     else opts.positional.push(argv[i]);
@@ -281,6 +287,7 @@ async function main() {
           title: f.title,
           findings: 0,
           bySeverity: zeroes(),
+          appsBySeverity: {},
           apps: new Set(),
         });
       }
@@ -288,11 +295,19 @@ async function main() {
       r.findings++;
       r.bySeverity[f.severity]++;
       r.apps.add(app);
+      (r.appsBySeverity[f.severity] ??= new Set()).add(app);
     }
   });
 
   const sampleFrom = opts.rule ? allFindings.filter((f) => f.ruleId === opts.rule) : allFindings;
   const sample = pickSample(sampleFrom, opts.sample, opts.seed);
+  // --per-rule: one independent sample per rule, all with the same seed.
+  const samplesByRule = opts.perRule
+    ? [...perRule.keys()].sort().map((id) => {
+        const pool = allFindings.filter((f) => f.ruleId === id);
+        return { ruleId: id, total: pool.length, sample: pickSample(pool, opts.sample, opts.seed) };
+      })
+    : [];
 
   // ---- write summary.json
   const summary = {
@@ -323,6 +338,23 @@ async function main() {
         .sort()
         .map(([k, v]) => [k, { ...v, withFindingsPct: pct(v.withFindings, v.apps) }]),
     ),
+    appsByRuleAndSeverity: Object.fromEntries(
+      [...perRule].map(([id, r]) => [
+        id,
+        Object.fromEntries(Object.entries(r.appsBySeverity).map(([sv, set]) => [sv, set.size])),
+      ]),
+    ),
+    reviewSamplesByRule: samplesByRule.map(({ ruleId, total, sample: smp }) => ({
+      ruleId,
+      total,
+      sample: smp.map((f) => ({
+        app: f.app,
+        location: `${f.file}:${f.line}`,
+        severity: f.severity,
+        evidence: f.evidence,
+        details: f.details,
+      })),
+    })),
     reviewSample: sample.map((f) => ({
       app: f.app,
       ruleId: f.ruleId,
@@ -383,40 +415,79 @@ async function main() {
   }
   md.push('');
 
+  md.push(
+    '## Apps with findings, by rule and severity',
+    '',
+    '| Rule | Severity | Apps | % of apps |',
+    '| --- | --- | ---: | ---: |',
+  );
+  for (const [id, r] of [...perRule].sort()) {
+    for (const sv of SEVERITIES) {
+      const n = r.appsBySeverity[sv]?.size ?? 0;
+      if (n > 0) md.push(`| ${id} | ${sv} | ${n} | ${pct(n, scanned)} |`);
+    }
+    md.push(`| ${id} | any | ${r.apps.size} | ${pct(r.apps.size, scanned)} |`);
+  }
+  md.push('');
+
   md.push(...precisionSection(opts.reviews), '');
 
   if (coverage.size > 0) {
-    md.push('## Not verified (coverage notes)', '', '| Note | Apps |', '| --- | ---: |');
-    for (const [msg, n] of coverage) md.push(`| ${mdCell(msg)} | ${n} |`);
+    md.push(
+      '## Not verified (coverage notes)',
+      '',
+      '| Note | Apps | % of apps |',
+      '| --- | ---: | ---: |',
+    );
+    for (const [msg, n] of coverage) md.push(`| ${mdCell(msg)} | ${n} | ${pct(n, scanned)} |`);
     md.push('');
   }
 
-  md.push(
-    '## By model',
-    '',
-    '| Model | Apps | With findings | % |',
-    '| --- | ---: | ---: | ---: |',
-  );
-  for (const [model, v] of Object.entries(summary.models))
-    md.push(`| ${model} | ${v.apps} | ${v.withFindings} | ${v.withFindingsPct} |`);
-  md.push('');
+  if (!opts.noModels) {
+    md.push(
+      '## By model',
+      '',
+      '| Model | Apps | With findings | % |',
+      '| --- | ---: | ---: | ---: |',
+    );
+    for (const [model, v] of Object.entries(summary.models))
+      md.push(`| ${model} | ${v.apps} | ${v.withFindings} | ${v.withFindingsPct} |`);
+    md.push('');
+  }
 
   if (opts.baseline) md.push(...compareWithBaseline(summary, opts.baseline), '');
 
-  md.push(
-    `## Review sample (${sample.length} of ${sampleFrom.length} findings${opts.rule ? ` of ${opts.rule}` : ''}, seed ${opts.seed})`,
-    '',
-    'Mark each one as a real issue or a false positive. Evidence is already masked by vibescan.',
-    '',
-    '| # | App | Rule | Location | Evidence | Details | Real? |',
-    '| ---: | --- | --- | --- | --- | --- | --- |',
-  );
-  sample.forEach((f, i) =>
+  for (const { ruleId, total, sample: smp } of samplesByRule) {
     md.push(
-      `| ${i + 1} | ${f.app} | ${f.ruleId} | \`${mdCell(f.file)}:${f.line}\` | \`${mdCell(f.evidence)}\` | ${mdCell(describeDetails(f.details))} | |`,
-    ),
-  );
-  md.push('');
+      `## Review sample: ${ruleId} (${smp.length} of ${total} findings, seed ${opts.seed})`,
+      '',
+      '| # | App | Location | Severity | Evidence | Details | Real? |',
+      '| ---: | --- | --- | --- | --- | --- | --- |',
+    );
+    smp.forEach((f, k) =>
+      md.push(
+        `| ${k + 1} | ${f.app} | \`${mdCell(f.file)}:${f.line}\` | ${f.severity} | \`${mdCell(f.evidence)}\` | ${mdCell(describeDetails(f.details))} | |`,
+      ),
+    );
+    md.push('');
+  }
+
+  if (!opts.perRule) {
+    md.push(
+      `## Review sample (${sample.length} of ${sampleFrom.length} findings${opts.rule ? ` of ${opts.rule}` : ''}, seed ${opts.seed})`,
+      '',
+      'Mark each one as a real issue or a false positive. Evidence is already masked by vibescan.',
+      '',
+      '| # | App | Rule | Location | Evidence | Details | Real? |',
+      '| ---: | --- | --- | --- | --- | --- | --- |',
+    );
+    sample.forEach((f, i) =>
+      md.push(
+        `| ${i + 1} | ${f.app} | ${f.ruleId} | \`${mdCell(f.file)}:${f.line}\` | \`${mdCell(f.evidence)}\` | ${mdCell(describeDetails(f.details))} | |`,
+      ),
+    );
+    md.push('');
+  }
 
   if (errors.length > 0) {
     md.push('## Errors', '');
