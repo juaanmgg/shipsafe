@@ -177,6 +177,10 @@ function precisionSection(reviewsPath) {
 }
 
 /** Before/after table against a previous summary.json. */
+const SEVERITY_ORDER = ['critical', 'high', 'medium', 'low'];
+/** Coverage messages used as keys by summaries written before coverage was grouped by key. */
+const LEGACY_COVERAGE = [[/^RLS not verified: no SQL migrations/, 'SUPA-002 no-sql-migrations']];
+
 function compareWithBaseline(current, baselinePath) {
   const before = JSON.parse(readFileSync(baselinePath, 'utf8'));
   const rulesOf = (s) => new Map(s.rules.map((r) => [r.ruleId, r]));
@@ -207,6 +211,39 @@ function compareWithBaseline(current, baselinePath) {
     lines.push(
       `| ${id} | ${x?.findings ?? 0} | ${y?.findings ?? 0} | ${x?.apps ?? 0} | ${y?.apps ?? 0} |`,
     );
+  }
+
+  const mix = (r) =>
+    r
+      ? SEVERITY_ORDER.filter((sv) => r.bySeverity?.[sv])
+          .map((sv) => `${sv} ${r.bySeverity[sv]}`)
+          .join(', ') || '—'
+      : '—';
+  lines.push('', '| Rule | Severity mix before | Severity mix after |', '| --- | --- | --- |');
+  for (const id of [...new Set([...b.keys(), ...a.keys()])].sort()) {
+    lines.push(`| ${id} | ${mix(b.get(id))} | ${mix(a.get(id))} |`);
+  }
+  lines.push('', '| Worst severity per app | Apps before | Apps after |', '| --- | ---: | ---: |');
+  for (const sv of [...SEVERITY_ORDER, 'none']) {
+    lines.push(
+      `| ${sv} | ${before.appsByWorstSeverity?.[sv] ?? '?'} | ${current.appsByWorstSeverity?.[sv] ?? '?'} |`,
+    );
+  }
+
+  const coverageApps = (s) => {
+    const out = new Map();
+    for (const [k, v] of Object.entries(s.coverage ?? {})) {
+      // Older summaries keyed coverage by message and stored a plain count.
+      const id = typeof v === 'number' ? (LEGACY_COVERAGE.find(([re]) => re.test(k))?.[1] ?? k) : k;
+      out.set(id, typeof v === 'number' ? v : v.apps);
+    }
+    return out;
+  };
+  const cb = coverageApps(before);
+  const ca = coverageApps(current);
+  lines.push('', '| Coverage note | Apps before | Apps after |', '| --- | ---: | ---: |');
+  for (const id of [...new Set([...cb.keys(), ...ca.keys()])].sort()) {
+    lines.push(`| ${mdCell(id)} | ${cb.get(id) ?? 0} | ${ca.get(id) ?? 0} |`);
   }
   return lines;
 }
@@ -243,7 +280,7 @@ async function main() {
   const errors = [];
   const allFindings = [];
   const perRule = new Map(); // ruleId -> { severity, title, findings, apps:Set }
-  const coverage = new Map(); // message -> count
+  const coverage = new Map(); // 'RULE key' -> { apps, items, message }
   const perModel = new Map(); // model -> { apps, withFindings }
   let appsWithFindings = 0;
   let appsBlocking = 0;
@@ -278,7 +315,14 @@ async function main() {
       m.withFindings++;
     }
     if (result.summary.critical + result.summary.high > 0) appsBlocking++;
-    for (const c of result.coverage) coverage.set(c.message, (coverage.get(c.message) ?? 0) + 1);
+    for (const c of result.coverage) {
+      // Group by rule and key: messages can list app-specific items (e.g. table names).
+      const id = `${c.ruleId} ${c.key}`;
+      const entry = coverage.get(id) ?? { apps: 0, items: 0, message: c.details ? '' : c.message };
+      entry.apps++;
+      entry.items += Object.values(c.details ?? {}).reduce((n, v) => n + v.split(', ').length, 0);
+      coverage.set(id, entry);
+    }
     for (const f of result.findings) {
       allFindings.push({ app, ...f });
       findingsBySeverity[f.severity]++;
@@ -436,10 +480,13 @@ async function main() {
     md.push(
       '## Not verified (coverage notes)',
       '',
-      '| Note | Apps | % of apps |',
-      '| --- | ---: | ---: |',
+      '| Note | Apps | % of apps | Items listed (e.g. tables) |',
+      '| --- | ---: | ---: | ---: |',
     );
-    for (const [msg, n] of coverage) md.push(`| ${mdCell(msg)} | ${n} | ${pct(n, scanned)} |`);
+    for (const [id, c] of [...coverage].sort()) {
+      const label = c.message ? `${id}: ${c.message}` : id;
+      md.push(`| ${mdCell(label)} | ${c.apps} | ${pct(c.apps, scanned)} | ${c.items || ''} |`);
+    }
     md.push('');
   }
 
