@@ -1,6 +1,6 @@
 import { maskLine, maskSecret } from '../../mask.js';
 import type { Finding, Rule, SourceFile } from '../../types.js';
-import { isClientFile, PUBLIC_ENV_PREFIX } from '../shared/client-files.js';
+import { isBrowserFile, PUBLIC_ENV_PREFIX } from '../shared/client-files.js';
 import { at, bullets, detail as d, uniqueBy } from '../shared/prompt.js';
 
 interface Provider {
@@ -71,14 +71,14 @@ const PUBLIC_ENV_NAME = new RegExp(String.raw`${PUBLIC_ENV_PREFIX}[A-Z0-9_]+`);
 
 /**
  * Where the leaked key would be used. "browser" when the file ends up in the website
- * (same classification as SUPA-001) or the key is assigned to a public env var such as
+ * (same classification as SUPA-001; root-level Node scripts are not) or the key is assigned to a public env var such as
  * VITE_OPENAI_KEY=..., otherwise "server". The fix is different for each.
  */
-function runsIn(file: SourceFile, line: string): 'browser' | 'server' {
-  return isClientFile(file) || PUBLIC_ENV_NAME.test(line) ? 'browser' : 'server';
+function runsIn(file: SourceFile, allFiles: SourceFile[], line: string): 'browser' | 'server' {
+  return isBrowserFile(file, allFiles) || PUBLIC_ENV_NAME.test(line) ? 'browser' : 'server';
 }
 
-function check(file: SourceFile): Finding[] {
+function check(file: SourceFile, allFiles: SourceFile[]): Finding[] {
   const findings: Finding[] = [];
   file.lines.forEach((line, i) => {
     for (const p of PROVIDERS) {
@@ -96,7 +96,7 @@ function check(file: SourceFile): Finding[] {
             masked: maskSecret(secret),
             dashboard: p.dashboard,
             envVar: p.envVar,
-            runsIn: runsIn(file, line),
+            runsIn: runsIn(file, allFiles, line),
           },
         });
       }
@@ -289,7 +289,7 @@ export const secret001: Rule = {
   severity: 'critical',
   category: 'secrets',
   appliesTo,
-  check: ({ files }) => ({ findings: files.flatMap(check) }),
+  check: ({ files, allFiles }) => ({ findings: files.flatMap((f) => check(f, allFiles)) }),
   text: {
     en: {
       title: 'API key written directly in the code',

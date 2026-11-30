@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { supa001 } from '../../src/rules/supabase/supa-001-service-role-client.js';
-import { isClientFile } from '../../src/rules/shared/client-files.js';
+import {
+  isClientFile,
+  isNodeScript,
+  usesSupabaseInBrowser,
+} from '../../src/rules/shared/client-files.js';
 import { scan } from '../../src/scanner.js';
 import { runRule, source } from '../helpers/source.js';
 
@@ -101,7 +105,6 @@ describe('SUPA-001 negatives', () => {
     'app/api/admin/route.ts',
     'src/lib/db.server.ts',
     'middleware.ts',
-    'scripts/seed.ts',
     'vite.config.ts',
     'test/setup.ts',
     'src/admin.test.ts',
@@ -117,6 +120,105 @@ describe('SUPA-001 negatives', () => {
     expect(findings({ 'app/actions.ts': `'use server';\nconst k = '${SERVICE_JWT}';` })).toEqual(
       [],
     );
+  });
+});
+
+describe('SUPA-001 in Node scripts (repo root and scripts/)', () => {
+  const SCRIPT = `import { createClient } from '@supabase/supabase-js';\nconst key = '${SERVICE_JWT}';`;
+
+  it.each([
+    'apply-migrations.mjs',
+    'cleanup-users.js',
+    'initialize_supabase.ts',
+    'scripts/seed.ts',
+  ])('reports a hardcoded key in %s as a script, still critical', (path) => {
+    const res = findings({ [path]: SCRIPT, 'index.html': '<script src="/src/main.tsx"></script>' });
+    expect(res).toHaveLength(1);
+    expect(res[0]).toMatchObject({ file: path, line: 2 });
+    expect(res[0]?.details).toMatchObject({ kind: 'hardcoded', runsIn: 'script' });
+    expect(res[0]?.severity).toBeUndefined();
+  });
+
+  it('ignores scripts that read the key from the environment, even with a public prefix', () => {
+    expect(
+      findings({
+        'check-user.mjs': 'const key = process.env.VITE_SUPABASE_SERVICE_ROLE_KEY;',
+        'scripts/a.ts': 'const key = process.env.SUPABASE_SERVICE_ROLE_KEY;',
+      }),
+    ).toEqual([]);
+  });
+
+  it.each([
+    ['an HTML page', { 'index.html': '<script type="module" src="/main.js"></script>' }],
+    ['a relative script tag', { 'index.html': '<script src="main.js"></script>' }],
+    ['an import', { 'src/app.ts': "import { supabase } from '../main';" }],
+    ['an import with extension', { 'other.js': "import './main.js';" }],
+  ])('treats a root file loaded by %s as browser code', (_how, loader) => {
+    const res = findings({ 'main.js': `const key = '${SERVICE_JWT}';`, ...loader });
+    expect(res[0]?.details?.runsIn).toBe('browser');
+  });
+
+  it('isNodeScript: root .js/.ts files nobody loads, and everything in scripts/', () => {
+    const all = [source('a.mjs', ''), source('b.ts', ''), source('scripts/c.js', '')];
+    expect(all.map((f) => isNodeScript(f, all))).toEqual([true, true, true]);
+    const notScripts = [
+      source('vite.config.ts', ''),
+      source('middleware.ts', ''),
+      source('vite-env.d.ts', ''),
+      source('App.tsx', ''),
+      source('src/main.ts', ''),
+      source('package.json', ''),
+    ];
+    expect(notScripts.map((f) => isNodeScript(f, notScripts))).toEqual(notScripts.map(() => false));
+    // A package that happens to share the file name is not a reference to it.
+    const withPackage = [source('get.js', ''), source('src/x.ts', "import get from 'lodash/get';")];
+    expect(isNodeScript(withPackage[0]!, withPackage)).toBe(true);
+  });
+
+  it('Supabase used only from root scripts is not "used from the browser"', () => {
+    const files = [
+      source('apply.mjs', "import { createClient } from '@supabase/supabase-js';"),
+      source('src/main.tsx', "import App from './App';"),
+    ];
+    expect(usesSupabaseInBrowser(files)).toBe(false);
+  });
+
+  it.each(['en', 'es'] as const)(
+    'gives the server fix, without moving code to a backend (%s)',
+    (lang) => {
+      const fs = findings({ 'apply.mjs': SCRIPT });
+      const text = supa001.text[lang];
+      const fix = text.fix(fs);
+      const prompt = text.fixPrompt(fs);
+      const explain = typeof text.explain === 'function' ? text.explain(fs) : text.explain;
+      expect(fix).toMatch(/^1\. (Rotate|Rota)/);
+      expect(fix).toContain('process.env.SUPABASE_SERVICE_ROLE_KEY');
+      expect(prompt).toMatch(
+        /^(Before changing any code, remind me to rotate|Antes de tocar el código, recuérdame que rote)/,
+      );
+      expect(prompt).toContain('process.env.SUPABASE_SERVICE_ROLE_KEY');
+      expect(prompt).toContain('apply.mjs:2');
+      expect(prompt).not.toContain(SERVICE_JWT);
+      for (const t of [fix, prompt, explain]) {
+        expect(t).not.toMatch(/Edge Function|backend|functions\.invoke|anon\/publishable/);
+      }
+      expect(explain).toMatch(/repository|repositorio/);
+    },
+  );
+
+  it('mixes both fixes when there are browser and script findings', () => {
+    const fs = findings({
+      'apply.mjs': SCRIPT,
+      'src/lib/supabase.ts': `const key = '${SERVICE_JWT}';`,
+    });
+    const fix = supa001.text.en.fix(fs);
+    expect(fix).toContain('In the browser code (src/lib/supabase.ts)');
+    expect(fix).toContain('In the scripts (apply.mjs)');
+    const prompt = supa001.text.en.fixPrompt(fs);
+    expect(prompt).toContain('Edge Function');
+    expect(prompt).toContain('These Node scripts do not run in the browser');
+    const explain = supa001.text.en.explain;
+    expect(typeof explain === 'function' && explain(fs)).toContain('apply.mjs: this Node script');
   });
 });
 

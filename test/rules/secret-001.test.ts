@@ -108,6 +108,14 @@ describe('SECRET-001 fix depends on where the key runs', () => {
     expect(findings({ 'app/api/chat/route.ts': key })[0]?.details?.runsIn).toBe('server');
   });
 
+  it('treats root-level Node scripts as server code, unless a page loads them', () => {
+    expect(findings({ 'generate-images.mjs': key })[0]?.details?.runsIn).toBe('server');
+    expect(
+      findings({ 'app.js': key, 'index.html': '<script src="app.js"></script>' })[0]?.details
+        ?.runsIn,
+    ).toBe('browser');
+  });
+
   it('treats a key assigned to a public env var as browser code, even in .env files', () => {
     expect(findings({ '.env.example': `VITE_OPENAI_KEY=${OPENAI_PROJ}` })[0]?.details?.runsIn).toBe(
       'browser',
