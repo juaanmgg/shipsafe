@@ -137,9 +137,13 @@ function checkIgnoredEnv(file: SourceFile): Finding[] {
     .map((f) => ({ ...f, details: { ...f.details, gitignored: 'true' } }));
 }
 
+/** HTML pages are served to the browser; Supabase email templates (supabase/templates/) are not. */
+const isHtmlPage = (path: string) =>
+  /\.html?$/i.test(path) && !/(?:^|\/)supabase\//.test(path) && !isTestOrDoc(path);
+
 function placeOf(file: SourceFile, allFiles: SourceFile[]): Place {
   if (isNodeScript(file, allFiles)) return 'script';
-  if (isBrowserFile(file, allFiles)) return 'browser';
+  if (isBrowserFile(file, allFiles) || isHtmlPage(file.path)) return 'browser';
   return 'server';
 }
 

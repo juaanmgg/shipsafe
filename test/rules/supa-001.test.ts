@@ -153,6 +153,12 @@ describe('SUPA-001 in any file of the repository', () => {
     expect(res[0]?.severity).toBeUndefined();
   });
 
+  it('treats an HTML page as browser code, but not a Supabase email template', () => {
+    const page = `<script>const k = '${SERVICE_JWT}';</script>`;
+    expect(findings({ 'crm.html': page })[0]?.details?.runsIn).toBe('browser');
+    expect(findings({ 'supabase/templates/invite.html': page })[0]?.details?.runsIn).toBe('server');
+  });
+
   it('reports a hardcoded key in files marked "use server" as server code', () => {
     const res = findings({ 'app/actions.ts': `'use server';\nconst k = '${SERVICE_JWT}';` });
     expect(res[0]?.details?.runsIn).toBe('server');
