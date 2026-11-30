@@ -156,8 +156,12 @@ describe('SUPA-002 negatives', () => {
 
   it.each([
     'docs/example.sql',
-    'supabase/seed.sql',
-    'supabase/setup.sql',
+    'supabase/migrations_backup/20240101000000_init.sql',
+    'supabase/backup/20240101000000_init.sql',
+    'supabase/migrations/old-backup/001.sql',
+    'supabase/Backups/setup.sql',
+    'backup/schema.sql',
+    'docs/schema.sql',
     'db/migrations/001.sql',
     'migrations/001.sql',
     'prisma/migrations/20240101000000_init/migration.sql',
@@ -169,6 +173,104 @@ describe('SUPA-002 negatives', () => {
     'tests/fixtures/supabase/migrations/001.sql',
   ])('ignores %s, which is not a Supabase migration', (path) => {
     expect(tablesWithoutRls({ [path]: 'create table t (id int);' })).toEqual([]);
+  });
+});
+
+describe('SUPA-002 loose SQL files in supabase/ and schema dumps', () => {
+  it.each(['supabase/RUN_ME_pending.sql', 'supabase/setup.sql', 'supabase/seed.sql'])(
+    'reports tables of %s as medium',
+    (path) => {
+      const res = runRule(supa002, {
+        ...BROWSER_CLIENT,
+        [M1]: 'select 1;',
+        [path]: 'create table t (id int);',
+      });
+      expect(res.findings).toHaveLength(1);
+      expect(res.findings[0]).toMatchObject({ file: path, severity: 'medium' });
+    },
+  );
+
+  it.each(['en', 'es'] as const)(
+    'explains that the file may have been run by hand (%s)',
+    (lang) => {
+      const { findings } = runRule(supa002, {
+        ...BROWSER_CLIENT,
+        [M1]: 'create table a (id int);',
+        'supabase/RUN_ME.sql': 'create table b (id int);',
+      });
+      const e = supa002.text[lang].explain;
+      expect(typeof e === 'function' && e(findings)).toContain(
+        lang === 'en'
+          ? '\nsupabase/RUN_ME.sql: If you ran this file in the Supabase SQL editor, this table probably has no RLS.'
+          : '\nsupabase/RUN_ME.sql: Si ejecutaste este fichero en el editor SQL de Supabase, esta tabla probablemente no tiene RLS.',
+      );
+    },
+  );
+
+  it('keeps a table created by a migration at high, even if a loose file creates it again', () => {
+    const res = runRule(supa002, {
+      ...BROWSER_CLIENT,
+      [M1]: 'create table if not exists t (id int);',
+      'supabase/RUN_ME.sql': 'create table if not exists t (id int);',
+    });
+    expect(res.findings).toEqual([
+      expect.objectContaining({ file: M1, line: 1, details: { table: 'public.t' } }),
+    ]);
+    expect(res.findings[0]?.severity).toBeUndefined();
+  });
+
+  it('accepts RLS enabled in a loose file for a migration table', () => {
+    expect(
+      tablesWithoutRls({
+        [M1]: 'create table t (id int);',
+        'supabase/fix_rls.sql': 'alter table t enable row level security;',
+      }),
+    ).toEqual([]);
+  });
+
+  it('still warns about missing migrations when there are only loose files', () => {
+    const res = runRule(supa002, {
+      ...BROWSER_CLIENT,
+      'supabase/setup.sql': 'create table t (id int);',
+    });
+    expect(res.findings).toHaveLength(1);
+    expect(res.coverage).toEqual([{ ruleId: 'SUPA-002', key: 'no-sql-migrations' }]);
+  });
+
+  it.each(['supabase_export.sql', 'supabase_export_2026.sql', 'schema.sql'])(
+    'does not report tables that the root dump %s shows with RLS enabled',
+    (dump) => {
+      const res = runRule(supa002, {
+        ...BROWSER_CLIENT,
+        [M1]: 'create table vouchers (id int);\ncreate table emails (id int);',
+        [dump]:
+          'CREATE TABLE public.vouchers (id integer);\nCREATE TABLE public.emails (id integer);\n' +
+          'ALTER TABLE public.vouchers ENABLE ROW LEVEL SECURITY;',
+      });
+      expect(res.findings.map((f) => f.details?.table)).toEqual(['public.emails']);
+    },
+  );
+
+  it('a dump never adds findings by itself, and a dump in a subfolder does not count', () => {
+    expect(
+      tablesWithoutRls({ [M1]: 'select 1;', 'schema.sql': 'create table t (id int);' }),
+    ).toEqual([]);
+    expect(
+      tablesWithoutRls({
+        [M1]: 'create table t (id int);',
+        'docs/schema.sql': 'alter table t enable row level security;',
+      }),
+    ).toEqual([`public.t ${M1}:1`]);
+  });
+
+  it('a dump with RLS enabled also verifies tables outside the migrations', () => {
+    const res = runRule(supa002, {
+      ...BROWSER_CLIENT,
+      [TYPES]: generatedTypes(['vouchers', 'emails']),
+      [M1]: 'select 1;',
+      'supabase_export.sql': 'ALTER TABLE ONLY public.vouchers ENABLE ROW LEVEL SECURITY;',
+    });
+    expect(res.coverage?.[0]?.details).toEqual({ tables: 'emails' });
   });
 });
 
@@ -471,8 +573,13 @@ describe('SUPA-002 texts', () => {
     const es = supa002.text.es;
     expect(en.title).toMatch(/probably/);
     expect(es.title).toMatch(/probablemente/);
-    expect(en.explain).toMatch(/dashboard/);
-    expect(es.explain).toMatch(/panel de Supabase/);
+    const explain = (l: 'en' | 'es') => {
+      const e = supa002.text[l].explain;
+      return typeof e === 'function' ? e(findings) : e;
+    };
+    expect(explain('en')).toMatch(/dashboard/);
+    expect(explain('es')).toMatch(/panel de Supabase/);
+    expect(explain('es')).not.toMatch(/editor SQL/);
     expect(en.fix(findings)).toMatch(/^1\. Check it in the Supabase dashboard/);
     expect(es.fix(findings)).toMatch(/^1\. Compruébalo en el panel de Supabase/);
     expect(en.fixPrompt(findings)).toMatch(/dashboard/);
