@@ -36,6 +36,13 @@ describe('SUPA-001 positives', () => {
       'src/routes/+page.svelte',
       "import { PUBLIC_SERVICE_ROLE_KEY } from '$env/static/public'",
     ],
+    ['bracket access', 'src/admin.ts', "import.meta.env['VITE_SUPABASE_SERVICE_ROLE_KEY']"],
+    ['optional chaining', 'src/admin.ts', 'process.env?.NEXT_PUBLIC_SERVICE_ROLE_KEY'],
+    [
+      'destructuring',
+      'src/admin.ts',
+      '{ VITE_SUPABASE_URL, VITE_SUPABASE_SERVICE_ROLE_KEY } = import.meta.env',
+    ],
   ])('detects a public %s env var with the service_role key', (_fw, path, code) => {
     const res = findings({ [path]: `const k = ${code};` });
     expect(res).toHaveLength(1);
@@ -64,6 +71,19 @@ describe('SUPA-001 negatives', () => {
     expect(
       findings({ 'app/page.tsx': 'const k = process.env.SUPABASE_SERVICE_ROLE_KEY;' }),
     ).toEqual([]);
+  });
+
+  it.each([
+    "console.error('VITE_SUPABASE_URL or VITE_SUPABASE_SERVICE_ROLE_KEY not found in .env');",
+    'throw new Error(`Missing VITE_SUPABASE_SERVICE_ROLE_KEY`);',
+    "const required = ['VITE_SUPABASE_URL', 'VITE_SUPABASE_SERVICE_ROLE_KEY'];",
+    "logger.warn({ msg: 'never set NEXT_PUBLIC_SERVICE_ROLE_KEY' });",
+  ])('ignores a name that only appears in a string: %s', (code) => {
+    expect(findings({ 'src/a.ts': code })).toEqual([]);
+  });
+
+  it('ignores names destructured from something other than the environment', () => {
+    expect(findings({ 'src/a.ts': 'const { VITE_SERVICE_ROLE_KEY } = config;' })).toEqual([]);
   });
 
   it('ignores mentions inside comments', () => {

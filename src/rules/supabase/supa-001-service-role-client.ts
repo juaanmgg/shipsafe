@@ -8,11 +8,39 @@ const DASHBOARD = 'https://supabase.com/dashboard/project/_/settings/api-keys';
 
 const JWT = /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.(eyJ[A-Za-z0-9_-]{10,})\.[A-Za-z0-9_-]{10,}/g;
 const SECRET_KEY = /(?<![A-Za-z0-9_-])sb_secret_[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g;
-/** Env vars with a prefix that the bundler ships to the browser. */
-const PUBLIC_ENV = new RegExp(
-  String.raw`${PUBLIC_ENV_PREFIX}[A-Z0-9_]*SERVICE_ROLE[A-Z0-9_]*\b`,
+/** Env var names with a prefix that the bundler ships to the browser. */
+const PUBLIC_NAME = String.raw`${PUBLIC_ENV_PREFIX}[A-Z0-9_]*SERVICE_ROLE[A-Z0-9_]*\b`;
+const ENV_OBJECT = String.raw`(?:\bimport\.meta\.env|\bprocess\.env)`;
+/** Real reads only: import.meta.env.X, process.env?.X, import.meta.env['X']. */
+const ENV_ACCESS = new RegExp(
+  String.raw`${ENV_OBJECT}\s*(?:\?\.|\.)\s*(${PUBLIC_NAME})|${ENV_OBJECT}\s*(?:\?\.)?\[\s*['"\`](${PUBLIC_NAME})['"\`]\s*\]`,
   'g',
 );
+/** const { X } = import.meta.env;  import { X } from '$env/static/public' (SvelteKit). */
+const ENV_BINDING = new RegExp(
+  String.raw`\{([^{}]*)\}\s*(?:=\s*${ENV_OBJECT}\b|from\s*['"]\$env\/(?:static|dynamic)\/public['"])`,
+  'g',
+);
+const NAME_IN_BINDING = new RegExp(PUBLIC_NAME, 'g');
+
+/**
+ * Public env vars with the service_role key that the code really reads. A name that only appears
+ * in a string (an error message, a log) is not a read and does not ship the key.
+ */
+function envReads(line: string): { name: string; index: number }[] {
+  const reads: { name: string; index: number }[] = [];
+  for (const m of line.matchAll(ENV_ACCESS)) {
+    const name = (m[1] ?? m[2])!;
+    reads.push({ name, index: (m.index ?? 0) + m[0].lastIndexOf(name) });
+  }
+  for (const m of line.matchAll(ENV_BINDING)) {
+    const start = (m.index ?? 0) + 1;
+    for (const n of m[1]!.matchAll(NAME_IN_BINDING)) {
+      reads.push({ name: n[0], index: start + (n.index ?? 0) });
+    }
+  }
+  return reads.sort((a, b) => a.index - b.index);
+}
 const PLACEHOLDER = /x{4,}|your|example|placeholder|<|\.\.\./i;
 
 function isServiceRoleJwt(payload: string): boolean {
@@ -59,14 +87,14 @@ function check(file: SourceFile): Finding[] {
     }
 
     const seen = new Set<string>();
-    for (const m of line.matchAll(PUBLIC_ENV)) {
-      if (seen.has(m[0]) || inLineComment(line, m.index ?? 0)) continue;
-      seen.add(m[0]);
+    for (const { name, index } of envReads(line)) {
+      if (seen.has(name) || inLineComment(line, index)) continue;
+      seen.add(name);
       findings.push({
         ...base,
-        column: (m.index ?? 0) + 1,
+        column: index + 1,
         evidence: maskLine(line, []),
-        details: { kind: 'env', envVar: m[0] },
+        details: { kind: 'env', envVar: name },
       });
     }
   });
