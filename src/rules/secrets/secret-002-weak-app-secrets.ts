@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { maskLine, maskSecret } from '../../mask.js';
 import type { Finding, Rule, Severity, SourceFile } from '../../types.js';
 import { at, bullets, detail as d } from '../shared/prompt.js';
+import { isTestOrDoc, PLACEHOLDER, withExampleNote } from '../shared/test-or-doc.js';
 
 const ID = 'SECRET-002';
 
@@ -110,6 +111,8 @@ const CONFIG = /\.(?:ya?ml|toml|ini|cfg|conf|properties|json|xml)$/;
 const DOTENV = /(?:^|\/)\.env(?:\.[a-z0-9_-]+)?$/i;
 const DOTENV_TEMPLATE = /(?:^|\/)\.env\.(?:example|sample|template|dist|defaults?|tpl|test)$/i;
 const DOCKERFILE = /(?:^|\/)Dockerfile(?:\.[\w.-]+)?$/;
+/** Markdown docs often show config blocks (JWT_SECRET=...); reported as medium, like tests. */
+const DOCS = /\.(?:md|mdx|markdown)$/i;
 const NOT_APP_CODE = [
   // Development-only configuration (Phoenix config/dev.exs, Rails development.rb, .env.test...).
   /(?:^|\/)config\/(?:dev|test)\.exs$/,
@@ -117,11 +120,6 @@ const NOT_APP_CODE = [
   /(?:^|\/)settings\/(?:dev|development|local|test)\.py$/,
   /(?:^|\/)appsettings\.Development\.json$/,
   /(?:^|\/)\.env\.(?:development|dev|test|local)$/i,
-  /(?:^|\/)(?:test|tests|__tests__|spec|specs|e2e|fixtures|__mocks__|mocks?)\//,
-  /\.(?:test|spec)\.[cm]?[jt]sx?$/,
-  /(?:^|\/)test_[^/]+\.py$/,
-  /_test\.(?:go|py|rb)$/,
-  /(?:^|\/)conftest\.py$/,
   /(?:^|\/)(?:locales?|i18n|lang|translations)\//,
   /(?:^|\/)(?:package|package-lock|composer|tsconfig|jsconfig)\.json$/,
   /(?:^|\/)[^/]*\.lock$/,
@@ -130,12 +128,15 @@ const NOT_APP_CODE = [
 function appliesTo(file: SourceFile): boolean {
   const p = file.path;
   if (NOT_APP_CODE.some((re) => re.test(p)) || DOTENV_TEMPLATE.test(p)) return false;
-  return CODE.test(p) || CONFIG.test(p) || DOTENV.test(p) || DOCKERFILE.test(p);
+  return CODE.test(p) || CONFIG.test(p) || DOTENV.test(p) || DOCKERFILE.test(p) || DOCS.test(p);
 }
 
 /** Files where values can be unquoted (KEY=value, key: value). */
 const isUnquotedConfig = (p: string) =>
-  DOTENV.test(p) || DOCKERFILE.test(p) || /\.(?:ya?ml|toml|ini|cfg|conf|properties)$/.test(p);
+  DOTENV.test(p) ||
+  DOCKERFILE.test(p) ||
+  DOCS.test(p) ||
+  /\.(?:ya?ml|toml|ini|cfg|conf|properties)$/.test(p);
 
 // ------------------------------------------------------------------ patterns
 
@@ -240,14 +241,19 @@ export function isLocalComposeFile(path: string): boolean {
   return /^(?:docker-)?compose[^/]*\.ya?ml$/i.test(name) && !/prod/i.test(name);
 }
 
-/** weak (a public, well-known value) → critical; short or hardcoded → high. */
+/**
+ * weak (a public, well-known value) → critical; short or hardcoded → high. Tests and docs → medium:
+ * probably an example, but a real secret there is exposed all the same.
+ */
 function severityOf(path: string, s: Strength): Severity {
+  if (isTestOrDoc(path)) return 'medium';
   if (s === 'weak' && !isLocalComposeFile(path)) return 'critical';
   return 'high';
 }
 
 function check(file: SourceFile): Finding[] {
   const unquoted = isUnquotedConfig(file.path);
+  const example = isTestOrDoc(file.path);
   const yaml = YAML.test(file.path);
   let devSection = false;
   const findings: Finding[] = [];
@@ -260,6 +266,8 @@ function check(file: SourceFile): Finding[] {
     }
     if (COMMENT.test(line) || line.length > 500) return;
     for (const m of matchesOnLine(line, unquoted)) {
+      // In tests and docs, obvious placeholders ("your-secret-here") are just instructions.
+      if (example && PLACEHOLDER.test(m.value)) continue;
       const s = strength(m.value);
       findings.push({
         ruleId: ID,
@@ -413,7 +421,7 @@ function fixPromptEs(fs: Finding[]): string {
 
 export const secret002: Rule = {
   id: ID,
-  severity: 'critical', // weak values; short/hardcoded ones and local compose files are high
+  severity: 'critical', // weak values; short/hardcoded ones and local compose files are high; tests and docs medium
   category: 'secrets',
   appliesTo,
   check: ({ files }) => ({ findings: files.flatMap(check) }),
@@ -422,9 +430,11 @@ export const secret002: Rule = {
       title: 'Weak or hardcoded app secret (sessions, login tokens, admin password)',
       explain: (fs) => {
         const compose = composeFiles(fs);
-        return compose.length === 0
-          ? EXPLAIN_EN
-          : `${EXPLAIN_EN}\n${compose.join(', ')}: If you only use this file locally, the risk is low; if you deploy with it, anyone can forge sessions.`;
+        const base =
+          compose.length === 0
+            ? EXPLAIN_EN
+            : `${EXPLAIN_EN}\n${compose.join(', ')}: If you only use this file locally, the risk is low; if you deploy with it, anyone can forge sessions.`;
+        return withExampleNote(base, fs, 'en');
       },
       fix: (fs) =>
         [
@@ -447,9 +457,11 @@ export const secret002: Rule = {
         'Secreto de la app débil o escrito en el código (sesiones, tokens de login, contraseña de admin)',
       explain: (fs) => {
         const compose = composeFiles(fs);
-        return compose.length === 0
-          ? EXPLAIN_ES
-          : `${EXPLAIN_ES}\n${compose.join(', ')}: Si solo usas este fichero en local, el riesgo es bajo; si despliegas con él, cualquiera puede falsificar sesiones.`;
+        const base =
+          compose.length === 0
+            ? EXPLAIN_ES
+            : `${EXPLAIN_ES}\n${compose.join(', ')}: Si solo usas este fichero en local, el riesgo es bajo; si despliegas con él, cualquiera puede falsificar sesiones.`;
+        return withExampleNote(base, fs, 'es');
       },
       fix: (fs) =>
         [

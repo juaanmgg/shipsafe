@@ -188,13 +188,7 @@ describe('SECRET-002 negatives', () => {
     '.env.example',
     '.env.sample',
     '.env.template',
-    'README.md',
     'docs/setup.txt',
-    'tests/auth.test.ts',
-    'src/auth.test.ts',
-    'tests/test_auth.py',
-    'auth_test.go',
-    'conftest.py',
     'locales/en.json',
     'package.json',
     'config/dev.exs',
@@ -205,6 +199,60 @@ describe('SECRET-002 negatives', () => {
     '.env.test',
   ])('ignores files that are not app code or config: %s', (path) => {
     expect(findings({ [path]: 'JWT_SECRET=secret\nconst JWT_SECRET = "secret";' })).toEqual([]);
+  });
+});
+
+describe('SECRET-002 in tests and docs', () => {
+  it.each([
+    ['README.md', 'export JWT_SECRET=secret'],
+    ['docs/deploy.md', '    JWT_SECRET: changeme'],
+    ['tests/auth.test.ts', "const JWT_SECRET = 'secret';"],
+    ['src/auth.test.ts', "const JWT_SECRET = 'secret';"],
+    ['src/auth.spec.js', "const SESSION_SECRET = 'keyboard cat';"],
+    ['scripts/maintenance/maintenance.unit.mjs', "const JWT_SECRET = 'secret';"],
+    ['src/__tests__/auth.ts', "const JWT_SECRET = 'secret';"],
+    ['test/fixtures/app.py', "SECRET_KEY = 'secret'"],
+    ['tests/test_auth.py', "SECRET_KEY = 'secret'"],
+    ['auth_test.go', 'var jwtSecret = []byte("secret")'],
+    ['conftest.py', "app.config['SECRET_KEY'] = 'secret'"],
+  ])('reports %s as medium instead of ignoring it', (path, code) => {
+    expect(one(path, code).severity).toBe('medium');
+  });
+
+  it('keeps regular files at their own severity', () => {
+    expect(one('src/auth.ts', "const JWT_SECRET = 'secret';").severity).toBe('critical');
+  });
+
+  it('still drops obvious placeholders in tests and docs', () => {
+    expect(
+      findings({
+        'README.md': 'JWT_SECRET=your-super-secret-jwt-key\nSESSION_SECRET=<random string>',
+        'src/auth.test.ts': "const JWT_SECRET = 'replace-me';",
+        'docs/setup.md': 'SECRET_KEY=xxxxxxxxxxxx',
+      }),
+    ).toEqual([]);
+  });
+
+  it('ignores Markdown headings and prose', () => {
+    expect(
+      findings({
+        'README.md':
+          '# JWT_SECRET: secret\nSet the JWT secret: generate a long random value.\n| JWT_SECRET | secret |',
+      }),
+    ).toEqual([]);
+  });
+
+  it.each(['en', 'es'] as const)('the explanation names the test and doc files (%s)', (lang) => {
+    const fs = findings({
+      'README.md': 'JWT_SECRET=secret',
+      'src/auth.ts': "const JWT_SECRET = 'secret';",
+    });
+    const explain = secret002.text[lang].explain;
+    expect(typeof explain === 'function' && explain(fs)).toContain(
+      lang === 'en'
+        ? '\nREADME.md: It looks like an example, but if it is a real key, it is already exposed.'
+        : '\nREADME.md: Parece un ejemplo, pero si es una clave real, ya está expuesta.',
+    );
   });
 });
 
