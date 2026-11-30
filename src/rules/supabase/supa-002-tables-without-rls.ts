@@ -143,51 +143,73 @@ export const supa002: Rule = {
   },
   text: {
     en: {
-      title: 'Database table without Row Level Security',
+      title: 'Database table probably without Row Level Security',
       explain:
         'With Supabase, your website talks to the database directly using a public key that anyone ' +
-        'can see. Row Level Security (RLS) is what decides who can see or change each row. This table ' +
-        'is created without RLS, so anyone who visits your site can read, change or delete all of its ' +
-        'data, not just their own.',
+        'can see. Row Level Security (RLS) is what decides who can see or change each row. Your ' +
+        'migrations create this table without RLS, so it is probably unprotected: anyone who visits ' +
+        'your site could read, change or delete all of its data, not just their own. It is only ' +
+        '"probably" because RLS can also be turned on from the Supabase dashboard, and that does not ' +
+        'show up in the code.',
       fix: () =>
-        '1. Add a new migration that runs: alter table <table> enable row level security; ' +
-        '2. Add policies that say who can read and write, usually "each user only sees their own rows" ' +
-        '(auth.uid() = user_id). ' +
-        '3. Test the app while logged in as two different users to check that each one only sees their data.',
+        '1. Check it in the Supabase dashboard: open Table Editor, select the table and see whether it ' +
+        'says RLS is enabled (or look at Authentication → Policies). ' +
+        '2. Either way, add a new migration that runs: alter table <table> enable row level security; ' +
+        '(if it was already on, this just makes your code match the database). ' +
+        '3. If the table has no policies yet, add policies that say who can read and write, usually ' +
+        '"each user only sees their own rows" (auth.uid() = user_id). ' +
+        '4. Test the app while logged in as two different users to check that each one only sees their data.',
       fixPrompt: (fs) =>
-        `In my Supabase project, these tables do not have Row Level Security enabled, so anyone with ` +
-        `the public anon key can read and modify all of their rows:\n${tableList(fs)}\nPlease:\n` +
+        `In my Supabase project, my migrations create these tables without Row Level Security, so ` +
+        `anyone with the public anon key can probably read and modify all of their rows:\n${tableList(fs)}\n` +
+        `RLS may have been enabled later from the Supabase dashboard, which is not visible in the code. ` +
+        `If you can query my database, first check the real state with: ` +
+        `select tablename, rowsecurity from pg_tables where schemaname = 'public'; ` +
+        `and tell me which of these tables really have RLS off. If you cannot, tell me to check it in ` +
+        `the dashboard (Table Editor or Authentication → Policies).\nThen:\n` +
         `1. Create a NEW migration in supabase/migrations (do not edit the old ones) that runs: ` +
-        `${enableSql(fs)}\n` +
-        `2. In the same migration, add policies to each table so each signed-in user can only select, insert, update ` +
-        `and delete their own rows, using auth.uid() and the column that stores the owner (for example user_id). ` +
-        `If a table has no owner column or should be readable by everyone, ask me who should be ` +
-        `allowed to read and write it before writing the policies, and never use "using (true)" for ` +
-        `insert, update or delete.\n` +
+        `${enableSql(fs)} This is safe even if RLS is already on.\n` +
+        `2. In the same migration, add policies to each table that does not have them yet, so each ` +
+        `signed-in user can only select, insert, update and delete their own rows, using auth.uid() ` +
+        `and the column that stores the owner (for example user_id). Do not duplicate policies that ` +
+        `already exist in the database. If a table has no owner column or should be readable by ` +
+        `everyone, ask me who should be allowed to read and write it before writing the policies, ` +
+        `and never use "using (true)" for insert, update or delete.\n` +
         `3. Check the frontend code that uses these tables still works with these policies.`,
     },
     es: {
-      title: 'Tabla de la base de datos sin Row Level Security',
+      title: 'Tabla de la base de datos probablemente sin Row Level Security',
       explain:
         'Con Supabase, tu web habla directamente con la base de datos usando una clave pública que ' +
         'cualquiera puede ver. Row Level Security (RLS) es lo que decide quién puede ver o cambiar ' +
-        'cada fila. Esta tabla se crea sin RLS, así que cualquiera que visite tu web puede leer, ' +
-        'cambiar o borrar todos sus datos, no solo los suyos.',
+        'cada fila. Tus migraciones crean esta tabla sin RLS, así que probablemente está desprotegida: ' +
+        'cualquiera que visite tu web podría leer, cambiar o borrar todos sus datos, no solo los ' +
+        'suyos. Decimos "probablemente" porque el RLS también se puede activar desde el panel de ' +
+        'Supabase, y eso no se ve en el código.',
       fix: () =>
-        '1. Añade una migración nueva que ejecute: alter table <tabla> enable row level security; ' +
-        '2. Añade políticas que digan quién puede leer y escribir, normalmente "cada usuario solo ve ' +
-        'sus filas" (auth.uid() = user_id). ' +
-        '3. Prueba la app con dos usuarios distintos para comprobar que cada uno solo ve sus datos.',
+        '1. Compruébalo en el panel de Supabase: abre Table Editor, selecciona la tabla y mira si ' +
+        'indica que el RLS está activado (o revisa Authentication → Policies). ' +
+        '2. En cualquier caso, añade una migración nueva que ejecute: alter table <tabla> enable row ' +
+        'level security; (si ya estaba activado, así el código coincide con la base de datos). ' +
+        '3. Si la tabla aún no tiene políticas, añade políticas que digan quién puede leer y escribir, ' +
+        'normalmente "cada usuario solo ve sus filas" (auth.uid() = user_id). ' +
+        '4. Prueba la app con dos usuarios distintos para comprobar que cada uno solo ve sus datos.',
       fixPrompt: (fs) =>
-        `En mi proyecto de Supabase, estas tablas no tienen Row Level Security activado, así que ` +
-        `cualquiera con la clave pública anon puede leer y modificar todas sus filas:\n${tableListEs(fs)}\nPor favor:\n` +
+        `En mi proyecto de Supabase, mis migraciones crean estas tablas sin Row Level Security, así que ` +
+        `probablemente cualquiera con la clave pública anon puede leer y modificar todas sus filas:\n${tableListEs(fs)}\n` +
+        `Puede que el RLS se activara después desde el panel de Supabase, y eso no se ve en el código. ` +
+        `Si puedes consultar mi base de datos, comprueba primero el estado real con: ` +
+        `select tablename, rowsecurity from pg_tables where schemaname = 'public'; ` +
+        `y dime cuáles de estas tablas tienen de verdad el RLS desactivado. Si no puedes, dime que lo ` +
+        `compruebe en el panel (Table Editor o Authentication → Policies).\nDespués:\n` +
         `1. Crea una migración NUEVA en supabase/migrations (no edites las antiguas) que ejecute: ` +
-        `${enableSql(fs)}\n` +
-        `2. En la misma migración, añade políticas a cada tabla para que cada usuario autenticado solo pueda hacer ` +
-        `select, insert, update y delete de sus propias filas, usando auth.uid() y la columna que guarda ` +
-        `el propietario (por ejemplo user_id). Si alguna tabla no tiene columna de propietario o debe poder ` +
-        `leerla todo el mundo, pregúntame quién debe poder leer y escribir antes de crear las políticas, ` +
-        `y no uses nunca "using (true)" para insert, update o delete.\n` +
+        `${enableSql(fs)} Es seguro aunque el RLS ya esté activado.\n` +
+        `2. En la misma migración, añade políticas a cada tabla que aún no las tenga, para que cada ` +
+        `usuario autenticado solo pueda hacer select, insert, update y delete de sus propias filas, ` +
+        `usando auth.uid() y la columna que guarda el propietario (por ejemplo user_id). No dupliques ` +
+        `políticas que ya existan en la base de datos. Si alguna tabla no tiene columna de propietario ` +
+        `o debe poder leerla todo el mundo, pregúntame quién debe poder leer y escribir antes de crear ` +
+        `las políticas, y no uses nunca "using (true)" para insert, update o delete.\n` +
         `3. Comprueba que el código del frontend que usa estas tablas sigue funcionando con estas políticas.`,
     },
   },

@@ -289,6 +289,20 @@ describe('SUPA-002 coverage', () => {
 });
 
 describe('SUPA-002 texts', () => {
+  it('says the problem is probable and starts the fix by checking the dashboard', () => {
+    const { findings } = runRule(supa002, { ...BROWSER_CLIENT, [M1]: 'create table t (id int);' });
+    const en = supa002.text.en;
+    const es = supa002.text.es;
+    expect(en.title).toMatch(/probably/);
+    expect(es.title).toMatch(/probablemente/);
+    expect(en.explain).toMatch(/dashboard/);
+    expect(es.explain).toMatch(/panel de Supabase/);
+    expect(en.fix(findings)).toMatch(/^1\. Check it in the Supabase dashboard/);
+    expect(es.fix(findings)).toMatch(/^1\. Compruébalo en el panel de Supabase/);
+    expect(en.fixPrompt(findings)).toMatch(/dashboard/);
+    expect(es.fixPrompt(findings)).toMatch(/panel/);
+  });
+
   it.each(['en', 'es'] as const)(
     'a single fixPrompt lists every table and location (%s)',
     (lang) => {
