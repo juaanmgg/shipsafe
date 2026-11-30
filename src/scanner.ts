@@ -21,12 +21,17 @@ const severityRank = (s: Severity) => SEVERITIES.indexOf(s);
 
 export async function scan(path: string, rules: Rule[] = defaultRules): Promise<ScanResult> {
   const root = resolve(path);
-  const { files, skipped } = await walk(root);
+  const { files, ignoredEnvFiles, skipped } = await walk(root);
 
   const findings: ScanFinding[] = [];
   const coverage: CoverageNote[] = [];
   for (const rule of rules) {
-    const result = rule.check({ root, files: files.filter(rule.appliesTo), allFiles: files });
+    const result = rule.check({
+      root,
+      files: files.filter(rule.appliesTo),
+      allFiles: files,
+      ignoredEnvFiles,
+    });
     for (const f of result.findings) {
       // A finding can lower the rule's severity, never raise it.
       const severity =

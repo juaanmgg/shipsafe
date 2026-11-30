@@ -45,6 +45,20 @@ describe('walk', () => {
     expect(files).toEqual(['.env.example', '.gitignore', 'src/main.ts']);
   });
 
+  it('keeps gitignored .env files apart, never mixed with the project files', async () => {
+    const p = makeProject({
+      '.gitignore': '.env*\nsecrets/\n',
+      '.env': 'A=1',
+      'apps/web/.env.production': 'A=1',
+      'secrets/keys.txt': 'A=1',
+      'src/main.ts': 'x',
+    });
+    cleanup = p.cleanup;
+    const res = await walk(p.root);
+    expect(res.files.map((f) => f.path)).toEqual(['.gitignore', 'src/main.ts']);
+    expect(res.ignoredEnvFiles.map((f) => f.path)).toEqual(['.env', 'apps/web/.env.production']);
+  });
+
   it('respects nested .gitignore files relative to their folder', async () => {
     const { files } = await paths({
       'apps/web/.gitignore': 'build/\nsecret.txt\n',

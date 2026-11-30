@@ -110,16 +110,117 @@ describe('SUPA-001 negatives', () => {
     'src/admin.test.ts',
     'README.md',
     '.env.example',
-  ])('ignores non-browser file %s', (path) => {
+  ])('does not count env var reads in non-browser file %s', (path) => {
+    expect(findings({ [path]: 'const k = import.meta.env.VITE_SERVICE_ROLE;' })).toEqual([]);
+  });
+
+  it('ignores env var reads in files marked "use server"', () => {
     expect(
-      findings({ [path]: `const k = '${SERVICE_JWT}'; import.meta.env.VITE_SERVICE_ROLE` }),
+      findings({
+        'app/actions.ts': `'use server';\nconst k = process.env.NEXT_PUBLIC_SERVICE_ROLE;`,
+      }),
     ).toEqual([]);
   });
 
-  it('ignores files marked "use server"', () => {
-    expect(findings({ 'app/actions.ts': `'use server';\nconst k = '${SERVICE_JWT}';` })).toEqual(
-      [],
-    );
+  it('ignores the public default key of local Supabase (supabase-demo)', () => {
+    const b = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
+    const demo = `${b({ alg: 'HS256' })}.${b({ iss: 'supabase-demo', role: 'service_role' })}.FAKE-TEST-SIGNATURE-0000`;
+    expect(
+      findings({ 'supabase/.env': `SERVICE_ROLE_KEY=${demo}`, 'src/a.ts': `k = '${demo}'` }),
+    ).toEqual([]);
+  });
+});
+
+describe('SUPA-001 in any file of the repository', () => {
+  it.each([
+    'supabase/functions/admin/index.ts',
+    'netlify/functions/admin.ts',
+    'server/db.ts',
+    'api/admin.ts',
+    'app/api/admin/route.ts',
+    'src/lib/db.server.ts',
+    'vite.config.ts',
+    'supabase/migrations/20240101000000_cron.sql',
+    'docker-compose.yml',
+    '.env',
+    '.env.production',
+    '.env.example',
+    'config.json',
+  ])('reports a hardcoded key in %s as critical, with the server fix', (path) => {
+    const res = findings({ [path]: `SUPABASE_SERVICE_ROLE_KEY='${SERVICE_JWT}'` });
+    expect(res).toHaveLength(1);
+    expect(res[0]?.details?.runsIn).toBe('server');
+    expect(res[0]?.severity).toBeUndefined();
+  });
+
+  it('reports a hardcoded key in files marked "use server" as server code', () => {
+    const res = findings({ 'app/actions.ts': `'use server';\nconst k = '${SERVICE_JWT}';` });
+    expect(res[0]?.details?.runsIn).toBe('server');
+  });
+
+  it.each(['test/setup.ts', 'src/admin.test.ts', 'README.md', 'docs/archive/SETUP.md'])(
+    'reports %s as medium (tests and docs)',
+    (path) => {
+      expect(findings({ [path]: `key = '${SERVICE_JWT}'` })[0]?.severity).toBe('medium');
+    },
+  );
+
+  it.each([
+    ['.env', `VITE_SUPABASE_SERVICE_ROLE_KEY=${SERVICE_JWT}`],
+    ['.env.production', `export NEXT_PUBLIC_SUPABASE_SERVICE_ROLE_KEY="${SERVICE_JWT}"`],
+    ['Dockerfile', `ENV VITE_SERVICE_KEY=${SERVICE_JWT}`],
+    ['netlify.toml', `VITE_ADMIN_KEY = "${SERVICE_JWT}"`],
+  ])('in %s, a public-prefixed variable is reported as ending up in the website', (path, line) => {
+    const res = findings({ [path]: line });
+    expect(res).toHaveLength(1);
+    expect(res[0]?.details?.runsIn).toBe('public-env');
+  });
+
+  it('reads gitignored .env files only for public-prefixed variables', () => {
+    const res = runRule(
+      supa001,
+      { 'src/main.ts': 'x' },
+      {
+        '.env': `VITE_SUPABASE_SERVICE_ROLE_KEY=${SERVICE_JWT}\nSUPABASE_SERVICE_ROLE_KEY=${SERVICE_JWT}`,
+        '.env.local': `SUPABASE_SERVICE_ROLE_KEY=${SERVICE_JWT}`,
+      },
+    ).findings;
+    expect(res.map((f) => `${f.file}:${f.line} ${f.details?.runsIn}`)).toEqual([
+      '.env:1 public-env',
+    ]);
+    expect(res[0]?.details?.gitignored).toBe('true');
+    expect(res[0]?.evidence).not.toContain(SERVICE_JWT);
+  });
+
+  it.each(['en', 'es'] as const)(
+    'explains that a public variable ends up in the website (%s)',
+    (lang) => {
+      const fs = findings({ '.env': `VITE_SUPABASE_SERVICE_ROLE_KEY=${SERVICE_JWT}` });
+      const text = supa001.text[lang];
+      const explain = typeof text.explain === 'function' ? text.explain(fs) : text.explain;
+      expect(explain).toMatch(
+        lang === 'en' ? /\.env: .*ends up in the website/ : /\.env: .*acaba en la web/,
+      );
+      expect(text.fix(fs)).toMatch(/^1\. (Rotate|Rota)/);
+      expect(text.fix(fs)).toMatch(/VITE_, NEXT_PUBLIC_, REACT_APP_/);
+      expect(text.fixPrompt(fs)).not.toContain(SERVICE_JWT);
+    },
+  );
+
+  it('the server fix explains how to keep the key out of each kind of file', () => {
+    const fs = findings({
+      'supabase/functions/admin/index.ts': `const k = '${SERVICE_JWT}';`,
+      'supabase/migrations/1_cron.sql': `select net.http_post(headers := '{"Authorization": "Bearer ${SERVICE_JWT}"}');`,
+      '.env': `SUPABASE_SERVICE_ROLE_KEY=${SERVICE_JWT}`,
+    });
+    const fix = supa001.text.en.fix(fs);
+    expect(fix).toContain('supabase secrets set');
+    expect(fix).toContain('Supabase Vault');
+    expect(fix).toContain('git rm --cached');
+    expect(fix).not.toContain('anon/publishable');
+    const prompt = supa001.text.es.fixPrompt(fs);
+    expect(prompt).toContain('vault.decrypted_secrets');
+    expect(prompt).not.toContain(SERVICE_JWT);
   });
 });
 
@@ -192,11 +293,11 @@ describe('SUPA-001 in Node scripts (repo root and scripts/)', () => {
       const prompt = text.fixPrompt(fs);
       const explain = typeof text.explain === 'function' ? text.explain(fs) : text.explain;
       expect(fix).toMatch(/^1\. (Rotate|Rota)/);
-      expect(fix).toContain('process.env.SUPABASE_SERVICE_ROLE_KEY');
+      expect(fix).toContain('process.env');
       expect(prompt).toMatch(
         /^(Before changing any code, remind me to rotate|Antes de tocar el código, recuérdame que rote)/,
       );
-      expect(prompt).toContain('process.env.SUPABASE_SERVICE_ROLE_KEY');
+      expect(prompt).toContain('process.env');
       expect(prompt).toContain('apply.mjs:2');
       expect(prompt).not.toContain(SERVICE_JWT);
       for (const t of [fix, prompt, explain]) {
@@ -213,12 +314,14 @@ describe('SUPA-001 in Node scripts (repo root and scripts/)', () => {
     });
     const fix = supa001.text.en.fix(fs);
     expect(fix).toContain('In the browser code (src/lib/supabase.ts)');
-    expect(fix).toContain('In the scripts (apply.mjs)');
+    expect(fix).toContain('In apply.mjs, delete the key');
     const prompt = supa001.text.en.fixPrompt(fs);
     expect(prompt).toContain('Edge Function');
-    expect(prompt).toContain('These Node scripts do not run in the browser');
+    expect(prompt).toContain('These files do not run in the browser');
     const explain = supa001.text.en.explain;
-    expect(typeof explain === 'function' && explain(fs)).toContain('apply.mjs: this Node script');
+    expect(typeof explain === 'function' && explain(fs)).toContain(
+      'apply.mjs: this code does not run in the browser',
+    );
   });
 });
 

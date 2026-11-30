@@ -20,6 +20,11 @@ export interface RuleContext {
   files: SourceFile[];
   /** Every scanned file, for rules that need a project-wide view. */
   allFiles: SourceFile[];
+  /**
+   * .env files that .gitignore excludes. They are not part of the repository, so rules ignore
+   * them, except for values that the build copies into the website anyway (VITE_, NEXT_PUBLIC_...).
+   */
+  ignoredEnvFiles?: SourceFile[];
 }
 
 export interface Finding {

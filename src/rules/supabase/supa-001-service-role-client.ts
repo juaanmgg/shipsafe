@@ -2,6 +2,7 @@ import { maskLine, maskSecret } from '../../mask.js';
 import type { Finding, Rule, SourceFile } from '../../types.js';
 import { isBrowserFile, isNodeScript, PUBLIC_ENV_PREFIX } from '../shared/client-files.js';
 import { at, bullets, detail as d } from '../shared/prompt.js';
+import { isTestOrDoc, withExampleNote } from '../shared/test-or-doc.js';
 
 const ID = 'SUPA-001';
 const DASHBOARD = 'https://supabase.com/dashboard/project/_/settings/api-keys';
@@ -43,17 +44,31 @@ function envReads(line: string): { name: string; index: number }[] {
 }
 const PLACEHOLDER = /x{4,}|your|example|placeholder|<|\.\.\./i;
 
-function isServiceRoleJwt(payload: string): boolean {
+const LOCKFILE =
+  /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lock)$/;
+/** .env, .env.production, ".env copy"... */
+const isEnvFile = (path: string) => /^\.env\b/.test(path.split('/').pop() ?? '');
+/** VITE_SUPABASE_SERVICE_ROLE_KEY=..., NEXT_PUBLIC_X: ..., ENV VITE_X=... */
+const PUBLIC_ASSIGNMENT = new RegExp(String.raw`${PUBLIC_ENV_PREFIX}[A-Z0-9_]*['"]?\s*[=:]`);
+
+function claimsOf(payload: string): Record<string, unknown> | undefined {
   try {
     const claims = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as unknown;
-    return (
-      typeof claims === 'object' &&
-      claims !== null &&
-      (claims as Record<string, unknown>).role === 'service_role'
-    );
+    return typeof claims === 'object' && claims !== null
+      ? (claims as Record<string, unknown>)
+      : undefined;
   } catch {
-    return false;
+    return undefined;
   }
+}
+
+/**
+ * A real service_role JWT. The "supabase-demo" one is the public default key of local Supabase
+ * (supabase start), published in the Supabase docs: it does not open anyone's project.
+ */
+function isServiceRoleJwt(payload: string): boolean {
+  const claims = claimsOf(payload);
+  return claims?.role === 'service_role' && claims.iss !== 'supabase-demo';
 }
 
 function inLineComment(line: string, index: number): boolean {
@@ -61,36 +76,45 @@ function inLineComment(line: string, index: number): boolean {
   return before.includes('//') || /^\s*(?:\*|\/\*|#)/.test(line);
 }
 
+/** Where the key ends up, which decides the explanation and the fix. */
+type Place = 'browser' | 'public-env' | 'server' | 'script';
+
+/** service_role JWTs and sb_secret_ keys written in a line, with their position. */
+function keysIn(line: string): { key: string; index: number }[] {
+  const keys: { key: string; index: number }[] = [];
+  for (const m of line.matchAll(JWT)) {
+    if (isServiceRoleJwt(m[1] ?? '')) keys.push({ key: m[0], index: m.index ?? 0 });
+  }
+  for (const m of line.matchAll(SECRET_KEY)) {
+    if (!PLACEHOLDER.test(m[0])) keys.push({ key: m[0], index: m.index ?? 0 });
+  }
+  return keys;
+}
+
 /**
- * Browser code: hardcoded keys and public env vars. Node scripts (root folder, scripts/): only
- * hardcoded keys, since reading the key from the environment is the right thing to do there.
+ * A key written in any file of the repository is leaked to whoever can see the repository; in
+ * browser code or in a public env var (VITE_...) it also ends up in the website. Browser code is
+ * also checked for reads of public env vars that hold the key.
  */
-function check(file: SourceFile, runsIn: 'browser' | 'script'): Finding[] {
+function check(file: SourceFile, place: Place): Finding[] {
   const findings: Finding[] = [];
+  const example = isTestOrDoc(file.path);
   file.lines.forEach((line, i) => {
     const base = { ruleId: ID, file: file.path, line: i + 1 };
+    const keyPlace: Place =
+      place !== 'browser' && PUBLIC_ASSIGNMENT.test(line) ? 'public-env' : place;
 
-    for (const m of line.matchAll(JWT)) {
-      if (!isServiceRoleJwt(m[1] ?? '')) continue;
+    for (const { key, index } of keysIn(line)) {
       findings.push({
         ...base,
-        column: (m.index ?? 0) + 1,
-        evidence: maskLine(line, [m[0]]),
-        details: { kind: 'hardcoded', masked: maskSecret(m[0]), runsIn },
+        column: index + 1,
+        ...(example && { severity: 'medium' as const }),
+        evidence: maskLine(line, [key]),
+        details: { kind: 'hardcoded', masked: maskSecret(key), runsIn: keyPlace },
       });
     }
 
-    for (const m of line.matchAll(SECRET_KEY)) {
-      if (PLACEHOLDER.test(m[0])) continue;
-      findings.push({
-        ...base,
-        column: (m.index ?? 0) + 1,
-        evidence: maskLine(line, [m[0]]),
-        details: { kind: 'hardcoded', masked: maskSecret(m[0]), runsIn },
-      });
-    }
-
-    if (runsIn === 'script') return;
+    if (place !== 'browser') return;
     const seen = new Set<string>();
     for (const { name, index } of envReads(line)) {
       if (seen.has(name) || inLineComment(line, index)) continue;
@@ -99,21 +123,62 @@ function check(file: SourceFile, runsIn: 'browser' | 'script'): Finding[] {
         ...base,
         column: index + 1,
         evidence: maskLine(line, []),
-        details: { kind: 'env', envVar: name, runsIn },
+        details: { kind: 'env', envVar: name, runsIn: 'browser' },
       });
     }
   });
   return findings;
 }
 
-const CODE = /\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/;
+/** Gitignored .env files: only keys in public-prefixed variables, which the build publishes. */
+function checkIgnoredEnv(file: SourceFile): Finding[] {
+  return check(file, 'server')
+    .filter((f) => d(f, 'runsIn') === 'public-env')
+    .map((f) => ({ ...f, details: { ...f.details, gitignored: 'true' } }));
+}
+
+function placeOf(file: SourceFile, allFiles: SourceFile[]): Place {
+  if (isNodeScript(file, allFiles)) return 'script';
+  if (isBrowserFile(file, allFiles)) return 'browser';
+  return 'server';
+}
 
 const split = (fs: Finding[]) => ({
-  browser: fs.filter((f) => d(f, 'runsIn') !== 'script'),
-  scripts: fs.filter((f) => d(f, 'runsIn') === 'script'),
+  browser: fs.filter((f) => d(f, 'runsIn') === 'browser'),
+  publicEnv: fs.filter((f) => d(f, 'runsIn') === 'public-env'),
+  server: fs.filter((f) => ['server', 'script'].includes(d(f, 'runsIn'))),
 });
 const where = (fs: Finding[]) => [...new Set(fs.map((f) => f.file))].join(', ');
 const numbered = (steps: string[]) => steps.map((s, i) => `${i + 1}. ${s}`).join(' ');
+/** How to keep the key out of the code, depending on the kind of server file. */
+function serverHow(fs: Finding[], lang: 'en' | 'es'): string {
+  const files = fs.map((f) => f.file);
+  const edge = files.some((p) => /(?:^|\/)supabase\/functions\//.test(p));
+  const sql = files.some((p) => p.endsWith('.sql'));
+  const env = files.some(isEnvFile);
+  const other = files.some(
+    (p) => !/(?:^|\/)supabase\/functions\//.test(p) && !p.endsWith('.sql') && !isEnvFile(p),
+  );
+  const en = [
+    edge &&
+      'for Edge Functions, a secret set with "supabase secrets set" and read with Deno.env.get',
+    other && 'for servers and scripts, an environment variable read with process.env',
+    sql &&
+      'for SQL (for example cron jobs that call your functions), Supabase Vault, read from vault.decrypted_secrets',
+    env &&
+      'for .env files, keep the file out of git: add it to .gitignore and remove it from the repository with git rm --cached',
+  ];
+  const es = [
+    edge &&
+      'en las Edge Functions, un secreto creado con "supabase secrets set" y leído con Deno.env.get',
+    other && 'en servidores y scripts, una variable de entorno leída con process.env',
+    sql &&
+      'en SQL (por ejemplo tareas cron que llaman a tus funciones), Supabase Vault, leyendo de vault.decrypted_secrets',
+    env &&
+      'en los ficheros .env, saca el fichero de git: añádelo a .gitignore y quítalo del repositorio con git rm --cached',
+  ];
+  return (lang === 'en' ? en : es).filter(Boolean).join('; ');
+}
 
 // ---------------------------------------------------------------- English
 
@@ -124,17 +189,22 @@ const EXPLAIN_BROWSER_EN =
   'This file runs in the browser, so the key is sent to every visitor. Anyone can open the ' +
   'developer tools, copy it, and read, change or delete all the data in your database, including ' +
   'every user account.';
-const EXPLAIN_SCRIPT_EN =
-  'runs on your computer or server, not in the browser, but the key is written inside it: anyone ' +
-  'who can see the repository (a public GitHub repo, a collaborator, a copy of the project) can copy ' +
-  'it and read, change or delete all the data in your database. Deleting the line is not enough, ' +
-  'because the key stays in the git history.';
+const EXPLAIN_PUBLIC_ENV_EN =
+  'the key is saved in a variable with a public prefix (VITE_, NEXT_PUBLIC_, REACT_APP_...). The ' +
+  'build copies those variables into the published website as soon as browser code uses them, so ' +
+  'it ends up in the website where any visitor can take it.';
+const EXPLAIN_SERVER_EN =
+  'this code does not run in the browser, but the key is written in the file: anyone who can see ' +
+  'the repository (a public GitHub repo, a collaborator, a copy of the project) can copy it and ' +
+  'read, change or delete all the data in your database. Deleting the line is not enough, because ' +
+  'the key stays in the git history.';
 
 function explainEn(fs: Finding[]): string {
-  const { browser, scripts } = split(fs);
-  if (browser.length === 0) return `${EXPLAIN_KEY_EN}This script ${EXPLAIN_SCRIPT_EN}`;
-  if (scripts.length === 0) return EXPLAIN_KEY_EN + EXPLAIN_BROWSER_EN;
-  return `${EXPLAIN_KEY_EN}${EXPLAIN_BROWSER_EN}\n${where(scripts)}: this Node script ${EXPLAIN_SCRIPT_EN}`;
+  const { browser, publicEnv, server } = split(fs);
+  const parts = [EXPLAIN_KEY_EN + (browser.length > 0 ? EXPLAIN_BROWSER_EN : '')];
+  if (publicEnv.length > 0) parts.push(`${where(publicEnv)}: ${EXPLAIN_PUBLIC_ENV_EN}`);
+  if (server.length > 0) parts.push(`${where(server)}: ${EXPLAIN_SERVER_EN}`);
+  return withExampleNote(parts.join('\n').trim(), fs, 'en');
 }
 
 const ROTATE_EN =
@@ -143,35 +213,42 @@ const ROTATE_EN =
   'keys or rotate the JWT secret).';
 
 function fixEn(fs: Finding[]): string {
-  const { browser, scripts } = split(fs);
+  const { browser, publicEnv, server } = split(fs);
   const steps = [ROTATE_EN];
-  const both = browser.length > 0 && scripts.length > 0;
+  const onlyBrowser = publicEnv.length === 0 && server.length === 0;
   if (browser.length > 0) {
     steps.push(
-      (both ? `In the browser code (${where(browser)}), use ` : 'In browser code, use ') +
+      (onlyBrowser ? 'In browser code, use ' : `In the browser code (${where(browser)}), use `) +
         'only the anon/publishable key and protect your tables with Row Level Security.',
       'Move anything that really needs admin rights to a Supabase Edge Function that reads ' +
         'SUPABASE_SERVICE_ROLE_KEY from the server environment (no VITE_/NEXT_PUBLIC_ prefix).',
       'Delete any VITE_/NEXT_PUBLIC_ service_role variable from your .env and your hosting settings.',
     );
   }
-  if (scripts.length > 0) {
+  if (publicEnv.length > 0) {
     steps.push(
-      `In ${both ? 'the scripts' : 'the script'} (${where(scripts)}), delete the key from the code ` +
-        'and read it from an environment variable without a public prefix ' +
-        '(process.env.SUPABASE_SERVICE_ROLE_KEY), kept in a .env file that is listed in .gitignore.',
+      `In ${where(publicEnv)}, delete the service_role variable with a public prefix: never give ` +
+        'this key a VITE_, NEXT_PUBLIC_, REACT_APP_ or EXPO_PUBLIC_ prefix. Remove it from your ' +
+        'hosting settings too and publish the website again. If something in the browser needs ' +
+        'admin rights, move it to a Supabase Edge Function.',
+    );
+  }
+  if (server.length > 0) {
+    steps.push(
+      `In ${where(server)}, delete the key from the file and keep it as a secret or environment ` +
+        `variable without a public prefix: ${serverHow(server, 'en')}.`,
     );
   }
   return numbered(steps);
 }
 
 function fixPromptEn(fs: Finding[]): string {
-  const { browser, scripts } = split(fs);
+  const { browser, publicEnv, server } = split(fs);
   const why =
-    browser.length > 0
-      ? 'It has been shipped to the browser, so removing it from the code is not enough.'
-      : 'It is written in the code, so anyone who can see the repository may already have it; ' +
-        'removing it from the code is not enough, because it stays in the git history.';
+    browser.length + publicEnv.length > 0
+      ? 'It has been (or can be) shipped to the browser, so removing it from the code is not enough.'
+      : 'It is written in the repository, so anyone who can see it may already have it; removing ' +
+        'it from the code is not enough, because it stays in the git history.';
   const parts = [
     `Before changing any code, remind me to rotate my Supabase service_role key in the Supabase ` +
       `dashboard (${DASHBOARD}): create a new secret key and disable the exposed one ` +
@@ -199,16 +276,29 @@ function fixPromptEn(fs: Finding[]): string {
         `4. Never read the service_role key in frontend code, not even through an environment variable, and never give it a VITE_, NEXT_PUBLIC_, REACT_APP_ or EXPO_PUBLIC_ prefix: those variables are published in the website. Remove any such variable from .env and .env.example.`,
     );
   }
-  if (scripts.length > 0) {
+  if (publicEnv.length > 0) {
     parts.push(
-      `These Node scripts do not run in the browser, but the service_role key is written in them:\n` +
-        bullets(scripts.map((f) => `${at(f)} (it starts with ${d(f, 'masked')})`)) +
+      `These files store the service_role key in a variable with a public prefix, which the build ` +
+        `copies into the website:\n` +
+        bullets(publicEnv.map((f) => `${at(f)} (it starts with ${d(f, 'masked')})`)) +
         `\nFor them:\n` +
-        `1. Delete the key from the code and read it with process.env.SUPABASE_SERVICE_ROLE_KEY ` +
-        `(no VITE_, NEXT_PUBLIC_, REACT_APP_ or EXPO_PUBLIC_ prefix). If it is missing, stop with a ` +
+        `1. Delete that variable. Never give the service_role key a VITE_, NEXT_PUBLIC_, REACT_APP_ ` +
+        `or EXPO_PUBLIC_ prefix, and check that no browser code reads it.\n` +
+        `2. If something needs admin rights, do it in a Supabase Edge Function that reads ` +
+        `SUPABASE_SERVICE_ROLE_KEY with Deno.env.get. Tell me to remove the variable from my ` +
+        `hosting settings and publish the website again.`,
+    );
+  }
+  if (server.length > 0) {
+    parts.push(
+      `These files do not run in the browser, but the service_role key is written in them:\n` +
+        bullets(server.map((f) => `${at(f)} (it starts with ${d(f, 'masked')})`)) +
+        `\nFor them:\n` +
+        `1. Delete the key from the files and keep it as a secret or environment variable without ` +
+        `a public prefix: ${serverHow(server, 'en')}. If it is missing at runtime, stop with a ` +
         `clear error; do not fall back to a value written in the code.\n` +
-        `2. Make sure .env is in .gitignore, add SUPABASE_SERVICE_ROLE_KEY (without a value) to ` +
-        `.env.example, and tell me how to run the scripts with it (for example node --env-file=.env).`,
+        `2. Make sure .env is in .gitignore and add SUPABASE_SERVICE_ROLE_KEY (without a value) ` +
+        `to .env.example. Tell me how to set the secret without writing its value.`,
     );
   }
   parts.push('Do not write any real or made-up key values in the code.');
@@ -224,17 +314,22 @@ const EXPLAIN_BROWSER_ES =
   'Este fichero se ejecuta en el navegador, así que la clave se envía a cada visitante. Cualquiera ' +
   'puede abrir las herramientas de desarrollo, copiarla y leer, cambiar o borrar todos los datos de ' +
   'tu base de datos, incluidas las cuentas de todos los usuarios.';
-const EXPLAIN_SCRIPT_ES =
-  'se ejecuta en tu ordenador o en un servidor, no en el navegador, pero la clave está escrita ' +
-  'dentro: cualquiera que pueda ver el repositorio (un repo público de GitHub, otra persona del ' +
-  'equipo, una copia del proyecto) puede copiarla y leer, cambiar o borrar todos los datos de tu ' +
-  'base de datos. Borrar la línea no basta, porque la clave sigue en el historial de git.';
+const EXPLAIN_PUBLIC_ENV_ES =
+  'la clave está guardada en una variable con prefijo público (VITE_, NEXT_PUBLIC_, REACT_APP_...). ' +
+  'El build copia esas variables en la web publicada en cuanto el código del navegador las usa, así ' +
+  'que acaba en la web, donde cualquier visitante puede cogerla.';
+const EXPLAIN_SERVER_ES =
+  'este código no se ejecuta en el navegador, pero la clave está escrita en el fichero: cualquiera ' +
+  'que pueda ver el repositorio (un repo público de GitHub, otra persona del equipo, una copia del ' +
+  'proyecto) puede copiarla y leer, cambiar o borrar todos los datos de tu base de datos. Borrar la ' +
+  'línea no basta, porque la clave sigue en el historial de git.';
 
 function explainEs(fs: Finding[]): string {
-  const { browser, scripts } = split(fs);
-  if (browser.length === 0) return `${EXPLAIN_KEY_ES}Este script ${EXPLAIN_SCRIPT_ES}`;
-  if (scripts.length === 0) return EXPLAIN_KEY_ES + EXPLAIN_BROWSER_ES;
-  return `${EXPLAIN_KEY_ES}${EXPLAIN_BROWSER_ES}\n${where(scripts)}: este script de Node ${EXPLAIN_SCRIPT_ES}`;
+  const { browser, publicEnv, server } = split(fs);
+  const parts = [EXPLAIN_KEY_ES + (browser.length > 0 ? EXPLAIN_BROWSER_ES : '')];
+  if (publicEnv.length > 0) parts.push(`${where(publicEnv)}: ${EXPLAIN_PUBLIC_ENV_ES}`);
+  if (server.length > 0) parts.push(`${where(server)}: ${EXPLAIN_SERVER_ES}`);
+  return withExampleNote(parts.join('\n').trim(), fs, 'es');
 }
 
 const ROTATE_ES =
@@ -243,14 +338,14 @@ const ROTATE_ES =
   'las claves legacy o rota el JWT secret).';
 
 function fixEs(fs: Finding[]): string {
-  const { browser, scripts } = split(fs);
+  const { browser, publicEnv, server } = split(fs);
   const steps = [ROTATE_ES];
-  const both = browser.length > 0 && scripts.length > 0;
+  const onlyBrowser = publicEnv.length === 0 && server.length === 0;
   if (browser.length > 0) {
     steps.push(
-      (both
-        ? `En el código del navegador (${where(browser)}), usa `
-        : 'En el código del navegador usa ') +
+      (onlyBrowser
+        ? 'En el código del navegador usa '
+        : `En el código del navegador (${where(browser)}), usa `) +
         'solo la clave anon/publishable y protege tus tablas con Row Level Security.',
       'Lo que de verdad necesite permisos de administrador, muévelo a una Supabase Edge Function ' +
         'que lea SUPABASE_SERVICE_ROLE_KEY del entorno del servidor (sin prefijo VITE_/NEXT_PUBLIC_).',
@@ -258,22 +353,29 @@ function fixEs(fs: Finding[]): string {
         'configuración de tu hosting.',
     );
   }
-  if (scripts.length > 0) {
+  if (publicEnv.length > 0) {
     steps.push(
-      `En ${both ? 'los scripts' : 'el script'} (${where(scripts)}), borra la clave del código y ` +
-        'léela de una variable de entorno sin prefijo público (process.env.SUPABASE_SERVICE_ROLE_KEY), ' +
-        'guardada en un fichero .env que esté en .gitignore.',
+      `En ${where(publicEnv)}, borra la variable service_role con prefijo público: no le pongas ` +
+        'nunca a esta clave el prefijo VITE_, NEXT_PUBLIC_, REACT_APP_ ni EXPO_PUBLIC_. Bórrala ' +
+        'también de la configuración de tu hosting y vuelve a publicar la web. Si algo del ' +
+        'navegador necesita permisos de administrador, muévelo a una Supabase Edge Function.',
+    );
+  }
+  if (server.length > 0) {
+    steps.push(
+      `En ${where(server)}, borra la clave del fichero y guárdala como secreto o variable de ` +
+        `entorno sin prefijo público: ${serverHow(server, 'es')}.`,
     );
   }
   return numbered(steps);
 }
 
 function fixPromptEs(fs: Finding[]): string {
-  const { browser, scripts } = split(fs);
+  const { browser, publicEnv, server } = split(fs);
   const why =
-    browser.length > 0
-      ? 'Se ha enviado al navegador, así que quitarla del código no es suficiente.'
-      : 'Está escrita en el código, así que cualquiera que pueda ver el repositorio puede tenerla ya; ' +
+    browser.length + publicEnv.length > 0
+      ? 'Se ha enviado (o se puede enviar) al navegador, así que quitarla del código no es suficiente.'
+      : 'Está escrita en el repositorio, así que cualquiera que pueda verlo puede tenerla ya; ' +
         'quitarla del código no es suficiente, porque sigue en el historial de git.';
   const parts = [
     `Antes de tocar el código, recuérdame que rote la clave service_role de Supabase en el panel ` +
@@ -302,16 +404,29 @@ function fixPromptEs(fs: Finding[]): string {
         `4. No leas nunca la clave service_role en el código del frontend, ni siquiera mediante una variable de entorno, y no le pongas nunca el prefijo VITE_, NEXT_PUBLIC_, REACT_APP_ ni EXPO_PUBLIC_: esas variables se publican en la web. Elimina cualquier variable así de .env y .env.example.`,
     );
   }
-  if (scripts.length > 0) {
+  if (publicEnv.length > 0) {
     parts.push(
-      `Estos scripts de Node no se ejecutan en el navegador, pero tienen la clave service_role escrita dentro:\n` +
-        bullets(scripts.map((f) => `${at(f)} (empieza por ${d(f, 'masked')})`)) +
+      `Estos ficheros guardan la clave service_role en una variable con prefijo público, que el ` +
+        `build copia en la web:\n` +
+        bullets(publicEnv.map((f) => `${at(f)} (empieza por ${d(f, 'masked')})`)) +
         `\nPara ellos:\n` +
-        `1. Borra la clave del código y léela con process.env.SUPABASE_SERVICE_ROLE_KEY (sin prefijo ` +
-        `VITE_, NEXT_PUBLIC_, REACT_APP_ ni EXPO_PUBLIC_). Si falta, para con un error claro; no uses ` +
+        `1. Borra esa variable. No le pongas nunca a la clave service_role el prefijo VITE_, ` +
+        `NEXT_PUBLIC_, REACT_APP_ ni EXPO_PUBLIC_, y comprueba que ningún código del navegador la lee.\n` +
+        `2. Si algo necesita permisos de administrador, hazlo en una Supabase Edge Function que lea ` +
+        `SUPABASE_SERVICE_ROLE_KEY con Deno.env.get. Dime que borre la variable de la configuración ` +
+        `de mi hosting y que vuelva a publicar la web.`,
+    );
+  }
+  if (server.length > 0) {
+    parts.push(
+      `Estos ficheros no se ejecutan en el navegador, pero tienen la clave service_role escrita dentro:\n` +
+        bullets(server.map((f) => `${at(f)} (empieza por ${d(f, 'masked')})`)) +
+        `\nPara ellos:\n` +
+        `1. Borra la clave de los ficheros y guárdala como secreto o variable de entorno sin prefijo ` +
+        `público: ${serverHow(server, 'es')}. Si falta al ejecutar, para con un error claro; no uses ` +
         `como respaldo un valor escrito en el código.\n` +
-        `2. Asegúrate de que .env está en .gitignore, añade SUPABASE_SERVICE_ROLE_KEY (sin valor) a ` +
-        `.env.example y dime cómo ejecutar los scripts con ella (por ejemplo node --env-file=.env).`,
+        `2. Asegúrate de que .env está en .gitignore y añade SUPABASE_SERVICE_ROLE_KEY (sin valor) ` +
+        `a .env.example. Dime cómo configurar el secreto sin escribir su valor.`,
     );
   }
   parts.push('No escribas en el código ninguna clave, ni real ni inventada.');
@@ -320,17 +435,14 @@ function fixPromptEs(fs: Finding[]): string {
 
 export const supa001: Rule = {
   id: ID,
-  severity: 'critical',
+  severity: 'critical', // tests and docs: medium
   category: 'supabase',
-  appliesTo: (file) => CODE.test(file.path),
-  check: ({ files, allFiles }) => ({
-    findings: files.flatMap((f) =>
-      isNodeScript(f, allFiles)
-        ? check(f, 'script')
-        : isBrowserFile(f, allFiles)
-          ? check(f, 'browser')
-          : [],
-    ),
+  appliesTo: (file) => !LOCKFILE.test(file.path),
+  check: ({ files, allFiles, ignoredEnvFiles = [] }) => ({
+    findings: [
+      ...files.flatMap((f) => check(f, placeOf(f, allFiles))),
+      ...ignoredEnvFiles.flatMap(checkIgnoredEnv),
+    ],
   }),
   text: {
     en: {

@@ -7,6 +7,9 @@ import type { SourceFile } from './types.js';
 /** Always skipped, even without a .gitignore. */
 const ALWAYS_IGNORED = ['**/node_modules/**', '**/.git/**'];
 
+/** .env, .env.local, .env.production... (whatever .gitignore says, they are read separately). */
+const ENV_FILE = /^\.env(?:\.[\w.-]+)?$/;
+
 export const MAX_FILE_SIZE = 1024 * 1024; // 1 MB
 
 const BINARY_EXTENSIONS = new Set([
@@ -22,6 +25,8 @@ export type SkipReason = 'binary' | 'too-large';
 
 export interface WalkResult {
   files: SourceFile[];
+  /** .env files excluded by .gitignore: local secrets, read only for public-prefixed values. */
+  ignoredEnvFiles: SourceFile[];
   skipped: { path: string; reason: SkipReason }[];
 }
 
@@ -70,9 +75,10 @@ export async function walk(root: string): Promise<WalkResult> {
     scopes.push({ dir: dir === '.' ? '' : dir, ig: ignore().add(rules) });
   }
 
-  const result: WalkResult = { files: [], skipped: [] };
+  const result: WalkResult = { files: [], ignoredEnvFiles: [], skipped: [] };
   for (const path of entries) {
-    if (isIgnored(path, scopes)) continue;
+    const ignored = isIgnored(path, scopes);
+    if (ignored && !ENV_FILE.test(posix.basename(path))) continue;
 
     const ext = posix.extname(path).slice(1).toLowerCase();
     if (BINARY_EXTENSIONS.has(ext)) {
@@ -90,7 +96,9 @@ export async function walk(root: string): Promise<WalkResult> {
       continue;
     }
     const content = buf.toString('utf8');
-    result.files.push({ path, content, lines: content.split(/\r?\n/) });
+    const file = { path, content, lines: content.split(/\r?\n/) };
+    if (ignored) result.ignoredEnvFiles.push(file);
+    else result.files.push(file);
   }
   return result;
 }
