@@ -15,7 +15,8 @@ const NON_CLIENT_PATHS = [
   /\.server\.[cm]?[jt]sx?$/,
   /(?:^|\/)[^/]+\.config\.[cm]?[jt]s$/,
   /(?:^|\/)(?:test|tests|__tests__)\//,
-  /\.(?:test|spec)\.[cm]?[jt]sx?$/,
+  /\.(?:test|spec|unit)\.[cm]?[jt]sx?$/,
+  /(?:^|\/)(?:fixtures|__fixtures__|__mocks__)\//,
 ];
 
 const USE_SERVER = /^\s*['"]use server['"]/m;

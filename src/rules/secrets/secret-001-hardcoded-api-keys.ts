@@ -2,6 +2,7 @@ import { maskLine, maskSecret } from '../../mask.js';
 import type { Finding, Rule, SourceFile } from '../../types.js';
 import { isBrowserFile, PUBLIC_ENV_PREFIX } from '../shared/client-files.js';
 import { at, bullets, detail as d, uniqueBy } from '../shared/prompt.js';
+import { isTestOrDoc, PLACEHOLDER, withExampleNote } from '../shared/test-or-doc.js';
 
 interface Provider {
   name: string;
@@ -51,9 +52,6 @@ const PROVIDERS: Provider[] = [
   },
 ];
 
-/** Obvious placeholders such as "sk-proj-xxxxxxxx" or "sk-ant-your-key-here". */
-const PLACEHOLDER = /x{4,}|your|example|placeholder|dummy|redacted|replace|<|\.\.\.|\*{3,}/i;
-
 const LOCKFILES = new Set([
   'package-lock.json',
   'npm-shrinkwrap.json',
@@ -80,6 +78,8 @@ function runsIn(file: SourceFile, allFiles: SourceFile[], line: string): 'browse
 
 function check(file: SourceFile, allFiles: SourceFile[]): Finding[] {
   const findings: Finding[] = [];
+  // Tests and docs: probably an example, but a real key there is exposed all the same.
+  const example = isTestOrDoc(file.path);
   file.lines.forEach((line, i) => {
     for (const p of PROVIDERS) {
       for (const m of line.matchAll(p.pattern)) {
@@ -90,6 +90,7 @@ function check(file: SourceFile, allFiles: SourceFile[]): Finding[] {
           file: file.path,
           line: i + 1,
           column: (m.index ?? 0) + 1,
+          ...(example && { severity: 'medium' as const }),
           evidence: maskLine(line, [secret]),
           details: {
             provider: p.name,
@@ -284,6 +285,18 @@ function fixPromptEs(fs: Finding[]): string {
   return parts.join('\n');
 }
 
+const EXPLAIN_EN =
+  'A secret API key is pasted straight into a file. Anyone who can see your code (a public repo, ' +
+  'a teammate, or the browser if this file ends up in your website) can copy it and use your ' +
+  'account: spend your credits, read your data or rack up charges in your name. Deleting the line ' +
+  'is not enough, because the key stays in your git history and in any copy already made.';
+
+const EXPLAIN_ES =
+  'Hay una clave secreta de API pegada tal cual en un fichero. Cualquiera que vea tu código (un ' +
+  'repositorio público, otra persona del equipo o el navegador, si este fichero acaba en tu web) ' +
+  'puede copiarla y usar tu cuenta: gastar tus créditos, leer tus datos o generarte cargos. ' +
+  'Borrar la línea no basta, porque la clave sigue en el historial de git y en cualquier copia ya hecha.';
+
 export const secret001: Rule = {
   id: 'SECRET-001',
   severity: 'critical',
@@ -293,21 +306,13 @@ export const secret001: Rule = {
   text: {
     en: {
       title: 'API key written directly in the code',
-      explain:
-        'A secret API key is pasted straight into a file. Anyone who can see your code (a public repo, ' +
-        'a teammate, or the browser if this file ends up in your website) can copy it and use your ' +
-        'account: spend your credits, read your data or rack up charges in your name. Deleting the line ' +
-        'is not enough, because the key stays in your git history and in any copy already made.',
+      explain: (fs) => withExampleNote(EXPLAIN_EN, fs, 'en'),
       fix: fixEn,
       fixPrompt: fixPromptEn,
     },
     es: {
       title: 'Clave de API escrita directamente en el código',
-      explain:
-        'Hay una clave secreta de API pegada tal cual en un fichero. Cualquiera que vea tu código (un ' +
-        'repositorio público, otra persona del equipo o el navegador, si este fichero acaba en tu web) ' +
-        'puede copiarla y usar tu cuenta: gastar tus créditos, leer tus datos o generarte cargos. ' +
-        'Borrar la línea no basta, porque la clave sigue en el historial de git y en cualquier copia ya hecha.',
+      explain: (fs) => withExampleNote(EXPLAIN_ES, fs, 'es'),
       fix: fixEs,
       fixPrompt: fixPromptEs,
     },

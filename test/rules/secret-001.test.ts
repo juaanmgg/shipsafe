@@ -75,6 +75,58 @@ describe('SECRET-001 negatives', () => {
   });
 });
 
+describe('SECRET-001 in tests and docs', () => {
+  const line = `const key = "${OPENAI_PROJ}";`;
+
+  it.each([
+    'src/lib/ai.test.ts',
+    'src/lib/ai.spec.js',
+    'scripts/maintenance/maintenance.unit.mjs',
+    'src/__tests__/ai.ts',
+    'test/setup.ts',
+    'tests/e2e.py',
+    'test/fixtures/keys.json',
+    'fixtures/api.js',
+    'docs/archive/SETUP.md',
+    'README.md',
+  ])('reports %s as medium instead of ignoring it', (path) => {
+    const res = findings({ [path]: line });
+    expect(res).toHaveLength(1);
+    expect(res[0]?.severity).toBe('medium');
+  });
+
+  it('keeps regular files at the rule severity', () => {
+    expect(findings({ 'src/lib/ai.ts': line })[0]?.severity).toBeUndefined();
+  });
+
+  it('still drops obvious placeholders in tests and docs', () => {
+    expect(
+      findings({
+        'README.md': 'OPENAI_API_KEY=sk-proj-your-key-goes-here-000000000000000000000000',
+        'src/ai.test.ts': 'const key = "sk-proj-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";',
+      }),
+    ).toEqual([]);
+  });
+
+  it('a medium finding in a test file uses the server fix', () => {
+    expect(findings({ 'src/lib/ai.unit.ts': line })[0]?.details?.runsIn).toBe('server');
+  });
+
+  it.each(['en', 'es'] as const)('the explanation names the test and doc files (%s)', (lang) => {
+    const fs = findings({ 'README.md': line, 'src/lib/ai.ts': line });
+    const explain = secret001.text[lang].explain;
+    const text = typeof explain === 'function' ? explain(fs) : explain;
+    expect(text).toContain(
+      lang === 'en'
+        ? '\nREADME.md: It looks like an example, but if it is a real key, it is already exposed.'
+        : '\nREADME.md: Parece un ejemplo, pero si es una clave real, ya está expuesta.',
+    );
+    const plain = secret001.text[lang].explain;
+    const onlyCode = findings({ 'src/lib/ai.ts': line });
+    expect(typeof plain === 'function' && plain(onlyCode)).not.toMatch(/README|ejemplo|example/);
+  });
+});
+
 describe('SECRET-001 never leaks the secret', () => {
   const [finding] = findings({ 'src/lib/claude.ts': `  'x-api-key': '${ANTHROPIC}',` });
 
