@@ -66,10 +66,14 @@ describe('SUPA-002 positives', () => {
     ).toEqual([`public.new_name ${M1}:1`]);
   });
 
-  it('also checks migrations folders outside supabase/', () => {
-    expect(tablesWithoutRls({ 'db/migrations/001.sql': 'create table t (id int);' })).toHaveLength(
-      1,
-    );
+  it.each([
+    'supabase/schema.sql',
+    'supabase/schemas/todos.sql',
+    'apps/web/supabase/migrations/20240101000000_init.sql',
+  ])('also reads %s', (path) => {
+    expect(tablesWithoutRls({ [path]: 'create table t (id int);' })).toEqual([
+      `public.t ${path}:1`,
+    ]);
   });
 });
 
@@ -147,8 +151,21 @@ describe('SUPA-002 negatives', () => {
     expect(tablesWithoutRls({ [M1]: sql })).toEqual([]);
   });
 
-  it('ignores .sql files that are not migrations', () => {
-    expect(tablesWithoutRls({ 'docs/example.sql': 'create table t (id int);' })).toEqual([]);
+  it.each([
+    'docs/example.sql',
+    'supabase/seed.sql',
+    'supabase/setup.sql',
+    'db/migrations/001.sql',
+    'migrations/001.sql',
+    'prisma/migrations/20240101000000_init/migration.sql',
+    'server/prisma/migrations/20240101000000_init/migration.sql',
+    'supabase/rollbacks/20240101000000_init.sql',
+    'supabase/migrations/rollback/20240101000000_init.sql',
+    'supabase/tests/rls.sql',
+    'supabase/migrations/tests/rls.sql',
+    'tests/fixtures/supabase/migrations/001.sql',
+  ])('ignores %s, which is not a Supabase migration', (path) => {
+    expect(tablesWithoutRls({ [path]: 'create table t (id int);' })).toEqual([]);
   });
 });
 
@@ -241,9 +258,20 @@ describe('SUPA-002 coverage', () => {
     expect(res.findings).toEqual([]);
     expect(res.coverage).toEqual([{ ruleId: 'SUPA-002', key: 'no-sql-migrations' }]);
     expect(supa002.coverageText?.en['no-sql-migrations']).toBe(
-      'RLS not verified: no SQL migrations found, check the Supabase dashboard',
+      'RLS not verified: no SQL migrations found in supabase/migrations, check the Supabase dashboard',
     );
     expect(supa002.coverageText?.es['no-sql-migrations']).toBeTruthy();
+  });
+
+  it('warns when the only SQL files are not Supabase migrations', () => {
+    const res = runRule(supa002, {
+      ...BROWSER_CLIENT,
+      'server/prisma/migrations/1_init/migration.sql': 'create table t (id int);',
+    });
+    expect(res).toEqual({
+      findings: [],
+      coverage: [{ ruleId: 'SUPA-002', key: 'no-sql-migrations' }],
+    });
   });
 
   it('does not warn when there are migrations', () => {

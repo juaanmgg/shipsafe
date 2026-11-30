@@ -152,7 +152,8 @@ describe('Supabase project without migrations', () => {
       {
         ruleId: 'SUPA-002',
         key: 'no-sql-migrations',
-        message: 'RLS not verified: no SQL migrations found, check the Supabase dashboard',
+        message:
+          'RLS not verified: no SQL migrations found in supabase/migrations, check the Supabase dashboard',
       },
     ]);
 

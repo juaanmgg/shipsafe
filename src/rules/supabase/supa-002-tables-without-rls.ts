@@ -5,8 +5,14 @@ import { IDENT, QUALIFIED, inRanges, lineAt, parseQualified, prepareSql } from '
 
 const ID = 'SUPA-002';
 
-const isMigration = (path: string) =>
-  path.endsWith('.sql') && (/(?:^|\/)supabase\//.test(path) || /(?:^|\/)migrations\//.test(path));
+/** Supabase migrations and declarative schema: supabase/migrations/, supabase/schema.sql, supabase/schemas/. */
+const SUPABASE_SQL = /(?:^|\/)supabase\/(?:migrations\/|schemas?\/|schema\.sql$)/;
+/** SQL that never runs as a migration: rollback scripts and database tests. */
+const NOT_A_MIGRATION = /(?:^|\/)(?:rollbacks?|tests?|__tests__)\//;
+
+/** Other tools' migrations (prisma/migrations, db/migrations...) belong to other databases. */
+export const isMigration = (path: string) =>
+  path.endsWith('.sql') && SUPABASE_SQL.test(path) && !NOT_A_MIGRATION.test(path);
 
 type Event =
   | { kind: 'create'; key: string; name: string; file: string; line: number; index: number }
@@ -188,11 +194,11 @@ export const supa002: Rule = {
   coverageText: {
     en: {
       'no-sql-migrations':
-        'RLS not verified: no SQL migrations found, check the Supabase dashboard',
+        'RLS not verified: no SQL migrations found in supabase/migrations, check the Supabase dashboard',
     },
     es: {
       'no-sql-migrations':
-        'RLS sin verificar: no se han encontrado migraciones SQL, revisa el panel de Supabase',
+        'RLS sin verificar: no se han encontrado migraciones SQL en supabase/migrations, revisa el panel de Supabase',
     },
   },
 };
