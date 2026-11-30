@@ -166,3 +166,38 @@ describe('Supabase project without migrations', () => {
     expect(out.indexOf('Not verified')).toBeLessThan(out.indexOf('No problems found'));
   });
 });
+
+describe('Lovable project with tables created outside the migrations', () => {
+  it('lists those tables in the coverage warning, in JSON and in the terminal', async () => {
+    const p = makeProject({
+      'src/integrations/supabase/client.ts':
+        "import { createClient } from '@supabase/supabase-js';\n" +
+        'export const supabase = createClient(import.meta.env.VITE_SUPABASE_URL, import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY);',
+      'src/integrations/supabase/types.ts':
+        'export type Database = {\n  public: {\n    Tables: {\n' +
+        '      profiles: {\n        Row: { id: string }\n      }\n' +
+        '      payments: {\n        Row: { id: string }\n      }\n' +
+        '    }\n    Views: {}\n  }\n}\n',
+      'supabase/migrations/20240101000000_init.sql':
+        'create table profiles (id uuid);\nalter table profiles enable row level security;',
+    });
+    cleanup = p.cleanup;
+
+    const json = JSON.parse((await cli([p.root, '--json', '--lang', 'es'])).out);
+    expect(json.score).toBe(100);
+    expect(json.coverage).toEqual([
+      {
+        ruleId: 'SUPA-002',
+        key: 'tables-outside-migrations',
+        details: { tables: 'payments' },
+        message:
+          'No puedo verificar el RLS de estas tablas porque se crearon fuera de las migraciones ' +
+          '(están en src/integrations/supabase/types.ts), revísalas en el panel de Supabase: payments',
+      },
+    ]);
+
+    const { code, out } = await cli([p.root]);
+    expect(code).toBe(EXIT_OK);
+    expect(out.replace(/\s+/g, ' ')).toContain('check them in the Supabase dashboard: payments');
+  });
+});

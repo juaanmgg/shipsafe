@@ -44,6 +44,8 @@ export interface CoverageNote {
   ruleId: string;
   /** Key into the rule's `coverageText`. */
   key: string;
+  /** Values for the message, e.g. { tables: 'public.a, public.b' }. */
+  details?: Record<string, string>;
 }
 
 export interface RuleResult {
@@ -72,5 +74,5 @@ export interface Rule {
   appliesTo: (file: SourceFile) => boolean;
   check: (ctx: RuleContext) => RuleResult;
   text: Record<Lang, RuleText>;
-  coverageText?: Record<Lang, Record<string, string>>;
+  coverageText?: Record<Lang, Record<string, string | ((note: CoverageNote) => string)>>;
 }

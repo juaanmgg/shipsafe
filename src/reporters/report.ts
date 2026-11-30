@@ -21,7 +21,7 @@ export interface Report {
   skipped: number;
   score: number;
   summary: Record<Severity, number>;
-  coverage: { ruleId: string; key: string; message: string }[];
+  coverage: { ruleId: string; key: string; details?: Record<string, string>; message: string }[];
   /** One entry per rule with findings, most severe first. */
   issues: Issue[];
 }
@@ -56,10 +56,10 @@ export function buildReport(result: ScanResult, lang: Lang): Report {
     skipped: result.skipped.length,
     score: computeScore(result.findings),
     summary: summarize(result.findings),
-    coverage: result.coverage.map((c) => ({
-      ...c,
-      message: byId.get(c.ruleId)?.coverageText?.[lang][c.key] ?? c.key,
-    })),
+    coverage: result.coverage.map((c) => {
+      const text = byId.get(c.ruleId)?.coverageText?.[lang][c.key];
+      return { ...c, message: typeof text === 'function' ? text(c) : (text ?? c.key) };
+    }),
     issues,
   };
 }

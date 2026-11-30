@@ -89,8 +89,16 @@ interface TableState {
   rls: boolean;
 }
 
-function check(files: SourceFile[]): Finding[] {
+interface Replay {
+  /** Tables that exist after running every migration, by schema-qualified name. */
+  tables: Map<string, TableState>;
+  /** Every table name a migration ever created or renamed to, dropped ones included. */
+  everCreated: Set<string>;
+}
+
+function replay(files: SourceFile[]): Replay {
   const tables = new Map<string, TableState>();
+  const everCreated = new Set<string>();
   // Migrations run in file-name order (they are prefixed with a timestamp).
   const ordered = [...files].sort((a, b) => a.path.localeCompare(b.path));
 
@@ -99,17 +107,24 @@ function check(files: SourceFile[]): Finding[] {
       const t = tables.get(e.key);
       if (e.kind === 'create') {
         tables.set(e.key, { name: e.name, file: e.file, line: e.line, rls: false });
+        everCreated.add(e.key);
       } else if (e.kind === 'rls' && t) {
         t.rls = e.enabled;
       } else if (e.kind === 'drop') {
         tables.delete(e.key);
-      } else if (e.kind === 'rename' && t) {
-        tables.delete(e.key);
-        tables.set(e.to, { ...t, name: e.to });
+      } else if (e.kind === 'rename') {
+        everCreated.add(e.to);
+        if (t) {
+          tables.delete(e.key);
+          tables.set(e.to, { ...t, name: e.to });
+        }
       }
     }
   }
+  return { tables, everCreated };
+}
 
+function findingsOf({ tables }: Replay): Finding[] {
   return [...tables.values()]
     .filter((t) => !t.rls && t.name.startsWith('public.'))
     .map((t) => ({
@@ -119,6 +134,79 @@ function check(files: SourceFile[]): Finding[] {
       evidence: `create table ${t.name}`,
       details: { table: t.name },
     }));
+}
+
+/** Types that Lovable (and `supabase gen types`) generate from the real database. */
+const isGeneratedTypes = (path: string) =>
+  /(?:^|\/)src\/integrations\/supabase\/types\.ts$/.test(path);
+
+const KEY = /\s*(?:"([^"]+)"|'([^']+)'|([A-Za-z_$][\w$]*))\??\s*:/y;
+
+/** Keys of the object literal whose "{" is at `open`, e.g. the table names inside `Tables: {`. */
+function objectKeys(src: string, open: number): string[] {
+  const keys: string[] = [];
+  let depth = 0;
+  let expectKey = false;
+  for (let i = open; i < src.length; i++) {
+    const ch = src[i]!;
+    // Comments may contain brackets: skip them, keeping the newline that ends a line comment.
+    if (ch === '/' && src[i + 1] === '/') {
+      const end = src.indexOf('\n', i);
+      i = (end === -1 ? src.length : end) - 1;
+      continue;
+    }
+    if (ch === '/' && src[i + 1] === '*') {
+      const end = src.indexOf('*/', i + 2);
+      i = end === -1 ? src.length : end + 1;
+      continue;
+    }
+    if (depth === 1 && expectKey) {
+      KEY.lastIndex = i;
+      const m = KEY.exec(src);
+      if (m) {
+        keys.push((m[1] ?? m[2] ?? m[3])!);
+        i = KEY.lastIndex - 1;
+        expectKey = false;
+        continue;
+      }
+    }
+    if (ch === '{' || ch === '[' || ch === '(') {
+      depth++;
+      expectKey = depth === 1;
+    } else if (ch === '}' || ch === ']' || ch === ')') {
+      depth--;
+      if (depth === 0) break;
+      expectKey = false;
+    } else if (depth === 1 && (ch === ',' || ch === ';' || ch === '\n')) {
+      expectKey = true;
+    } else if (!/\s/.test(ch)) {
+      expectKey = false;
+    }
+  }
+  return keys;
+}
+
+/** Table names of the `public` schema in a generated types.ts (views and functions excluded). */
+export function tablesInGeneratedTypes(content: string): string[] {
+  const pub = /(?<![\w$])public\s*:\s*\{/.exec(content);
+  if (!pub) return [];
+  const publicOpen = pub.index + pub[0].length - 1;
+  const tables = /(?<![\w$])Tables\s*:\s*\{/g;
+  tables.lastIndex = publicOpen;
+  const m = tables.exec(content);
+  if (!m) return [];
+  // Make sure "Tables" belongs to "public" and not to a later schema.
+  if (!objectKeys(content, publicOpen).includes('Tables')) return [];
+  return objectKeys(content, m.index + m[0].length - 1);
+}
+
+/** Tables in the generated types that no migration creates: their RLS cannot be checked here. */
+function tablesOutsideMigrations(allFiles: SourceFile[], { everCreated }: Replay): string[] {
+  const names = new Set<string>();
+  for (const f of allFiles.filter((f) => isGeneratedTypes(f.path))) {
+    for (const t of tablesInGeneratedTypes(f.content)) names.add(t);
+  }
+  return [...names].filter((t) => !everCreated.has(`public.${t}`)).sort();
 }
 
 const table = (f: Finding) => f.details?.table ?? '';
@@ -139,7 +227,16 @@ export const supa002: Rule = {
     if (files.length === 0) {
       return { findings: [], coverage: [{ ruleId: ID, key: 'no-sql-migrations' }] };
     }
-    return { findings: check(files) };
+    const state = replay(files);
+    const outside = tablesOutsideMigrations(allFiles, state);
+    return {
+      findings: findingsOf(state),
+      ...(outside.length > 0 && {
+        coverage: [
+          { ruleId: ID, key: 'tables-outside-migrations', details: { tables: outside.join(', ') } },
+        ],
+      }),
+    };
   },
   text: {
     en: {
@@ -217,10 +314,18 @@ export const supa002: Rule = {
     en: {
       'no-sql-migrations':
         'RLS not verified: no SQL migrations found in supabase/migrations, check the Supabase dashboard',
+      'tables-outside-migrations': (note) =>
+        `I cannot verify the RLS of these tables because they were created outside the migrations ` +
+        `(they are in src/integrations/supabase/types.ts), check them in the Supabase dashboard: ` +
+        `${note.details?.tables ?? ''}`,
     },
     es: {
       'no-sql-migrations':
         'RLS sin verificar: no se han encontrado migraciones SQL en supabase/migrations, revisa el panel de Supabase',
+      'tables-outside-migrations': (note) =>
+        `No puedo verificar el RLS de estas tablas porque se crearon fuera de las migraciones ` +
+        `(están en src/integrations/supabase/types.ts), revísalas en el panel de Supabase: ` +
+        `${note.details?.tables ?? ''}`,
     },
   },
 };
