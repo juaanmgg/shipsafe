@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   isLocalComposeFile,
+  pointsOnlyToLocalHosts,
   secret002,
 } from '../../src/rules/secrets/secret-002-weak-app-secrets.js';
 import { scan } from '../../src/scanner.js';
-import { runRule } from '../helpers/source.js';
+import { runRule, source } from '../helpers/source.js';
 
 // Clearly fake long value (40 chars) for the "hardcoded" case.
 const LONG_FAKE = 'FAKEFAKE9f8e7d6c5b4a3928170f9e8d7c6b5a49';
@@ -252,6 +253,148 @@ describe('SECRET-002 in tests and docs', () => {
       lang === 'en'
         ? '\nREADME.md: It looks like an example, but if it is a real key, it is already exposed.'
         : '\nREADME.md: Parece un ejemplo, pero si es una clave real, ya está expuesta.',
+    );
+  });
+});
+
+describe('SECRET-002 fallbacks guarded by a startup check', () => {
+  it.each([
+    [
+      'a throw in production',
+      'const isProduction = process.env.NODE_ENV === "production";\n' +
+        'if (isProduction && !process.env.SESSION_SECRET) {\n' +
+        '  throw new Error("SESSION_SECRET must be set in production");\n}\n' +
+        'app.use(session({ secret: process.env.SESSION_SECRET || "dev-secret-change-me" }));',
+    ],
+    [
+      'process.exit',
+      "if (!process.env['JWT_SECRET']) { console.error('missing'); process.exit(1); }\n" +
+        "const s = process.env.JWT_SECRET || 'secret';",
+    ],
+    [
+      'a guard written after the fallback',
+      "const s = process.env.JWT_SECRET ?? 'secret';\nif (process.env.JWT_SECRET === undefined) throw new Error('x');",
+    ],
+    [
+      'Python raise',
+      "SECRET_KEY = os.getenv('SECRET_KEY', 'changeme')\nif not os.getenv('SECRET_KEY'):\n    raise RuntimeError('SECRET_KEY')",
+    ],
+  ])('ignores a fallback guarded by %s', (_how, code) => {
+    const path = code.includes('os.getenv') ? 'app/settings.py' : 'server/index.ts';
+    expect(findings({ [path]: code })).toEqual([]);
+  });
+
+  it.each([
+    [
+      'a check of another variable',
+      "if (!process.env.DATABASE_URL) throw new Error('x');\nconst s = process.env.JWT_SECRET || 'secret';",
+    ],
+    [
+      'a check that only logs',
+      "if (!process.env.JWT_SECRET) console.warn('using the default');\nconst s = process.env.JWT_SECRET || 'secret';",
+    ],
+    ['a guard in another file', "const s = process.env.JWT_SECRET || 'secret';"],
+  ])('still reports a fallback with %s', (_how, code) => {
+    const res = findings({
+      'server/index.ts': code,
+      'server/env.ts': "if (!process.env.JWT_SECRET) throw new Error('x');",
+    });
+    expect(res).toHaveLength(1);
+  });
+
+  it('a guard only covers fallbacks, not a secret written directly', () => {
+    expect(
+      findings({
+        'server/index.ts':
+          "if (!process.env.JWT_SECRET) throw new Error('x');\nconst JWT_SECRET = 'secret';",
+      }),
+    ).toHaveLength(1);
+  });
+});
+
+describe('SECRET-002 in files that only point to the local machine', () => {
+  it.each([
+    "const BASE_URL = 'http://localhost:5173';",
+    "const db = 'postgres://app:pw@127.0.0.1:5432/app';",
+    "fetch('https://api.myapp.test/login');",
+    "const url = 'http://db:5432'; // a docker service",
+    'DB_HOST=localhost',
+  ])('pointsOnlyToLocalHosts: %s', (code) => {
+    expect(pointsOnlyToLocalHosts(source('x', code))).toBe(true);
+  });
+
+  it.each([
+    "const url = 'https://myapp.com';",
+    "const a = 'http://localhost:3000';\nconst b = 'https://api.stripe.com';",
+    'const nothing = 1;',
+  ])('pointsOnlyToLocalHosts is false for: %s', (code) => {
+    expect(pointsOnlyToLocalHosts(source('x', code))).toBe(false);
+  });
+
+  it('ignores example.com links and commented-out URLs', () => {
+    expect(
+      pointsOnlyToLocalHosts(
+        source(
+          'x',
+          "// see https://docs.myapp.com\nconst a = 'http://localhost:3000';\nconst e = 'user@x.com https://example.com';",
+        ),
+      ),
+    ).toBe(true);
+  });
+
+  it.each([
+    [
+      'e2e/login.spec.ts',
+      "const BASE = 'http://localhost:5173';\nconst ADMIN_PASSWORD = 'admin123';",
+    ],
+    [
+      'scripts/maintenance/reset.mjs',
+      "const url = 'http://127.0.0.1:54321';\nconst JWT_SECRET = 'secret';",
+    ],
+    ['seed-local.mjs', "const url = 'http://localhost:54321';\nconst JWT_SECRET = 'secret';"],
+  ])('lowers %s to low', (path, code) => {
+    expect(one(path, code).severity).toBe('low');
+  });
+
+  it('keeps e2e tests and scripts that point elsewhere at their usual severity', () => {
+    expect(
+      one(
+        'e2e/login.spec.ts',
+        "const BASE = 'https://staging.myapp.com';\nconst ADMIN_PASSWORD = 'admin123';",
+      ).severity,
+    ).toBe('medium');
+    expect(
+      one(
+        'scripts/reset.mjs',
+        "const url = 'https://xyz.supabase.co';\nconst JWT_SECRET = 'secret';",
+      ).severity,
+    ).toBe('critical');
+  });
+
+  it('lowers a .env that only points to localhost to medium', () => {
+    const env =
+      'DATABASE_URL=postgres://app:pw@localhost:5432/app\nREDIS_URL=redis://redis:6379\nJWT_SECRET=secret';
+    expect(one('.env', env).severity).toBe('medium');
+    expect(
+      one('server/.env.production', 'APP_URL=https://myapp.com\nJWT_SECRET=secret').severity,
+    ).toBe('critical');
+    expect(one('.env', 'JWT_SECRET=secret').severity).toBe('critical');
+  });
+
+  it('does not lower application code that talks to localhost', () => {
+    expect(
+      one('server/index.ts', "const url = 'http://localhost:3000';\nconst JWT_SECRET = 'secret';")
+        .severity,
+    ).toBe('critical');
+  });
+
+  it.each(['en', 'es'] as const)('says that the risk is low in the explanation (%s)', (lang) => {
+    const fs = findings({ '.env': 'API_URL=http://localhost:3000\nJWT_SECRET=secret' });
+    const e = secret002.text[lang].explain;
+    expect(typeof e === 'function' && e(fs)).toContain(
+      lang === 'en'
+        ? '\n.env: They only point to your own machine'
+        : '\n.env: Solo apuntan a tu propia máquina',
     );
   });
 });

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { maskLine, maskSecret } from '../../mask.js';
 import type { Finding, Rule, Severity, SourceFile } from '../../types.js';
+import { isNodeScript } from '../shared/client-files.js';
 import { at, bullets, detail as d } from '../shared/prompt.js';
 import { isTestOrDoc, PLACEHOLDER, withExampleNote } from '../shared/test-or-doc.js';
 
@@ -241,19 +242,90 @@ export function isLocalComposeFile(path: string): boolean {
   return /^(?:docker-)?compose[^/]*\.ya?ml$/i.test(name) && !/prod/i.test(name);
 }
 
+// ------------------------------------------------------------------ local-only files
+
+/** Hosts in URLs (postgres://u:p@db:5432, http://localhost:3000) and in *_HOST=value lines. */
+const URL_HOST = /\b[a-z][a-z0-9+.-]*:\/\/(?:[^@/\s'"`]*@)?(\[[^\]]+\]|[^:/\s'"`?#)\\]+)/gi;
+const HOST_SETTING = /^\s*(?:export\s+)?[A-Z0-9_]*HOST\s*[=:]\s*['"]?([^\s'"#]+)/i;
+/** Reserved example domains (RFC 2606) show up in test data and docs links, not in real config. */
+const EXAMPLE_HOST = /(?:^|\.)example\.(?:com|org|net)$/i;
+
+function isLocalHost(host: string): boolean {
+  const h = host.toLowerCase().replace(/^\[|\]$/g, '');
+  return (
+    /^(?:localhost|0\.0\.0\.0|::1|host\.docker\.internal)$/.test(h) ||
+    /^127\./.test(h) ||
+    /\.(?:local|test|localhost)$/.test(h) ||
+    // A single-label name such as "db" or "postgres" is a container on the same machine.
+    /^[a-z0-9_-]+$/.test(h)
+  );
+}
+
+/**
+ * The file only talks to the developer's own machine: it names at least one host, and every host
+ * is local (localhost, 127.0.0.1, *.local, *.test, docker service names).
+ */
+export function pointsOnlyToLocalHosts(file: SourceFile): boolean {
+  const hosts: string[] = [];
+  for (const line of file.lines) {
+    if (COMMENT.test(line)) continue;
+    for (const m of line.matchAll(URL_HOST)) hosts.push(m[1]!);
+    const setting = HOST_SETTING.exec(line);
+    if (setting) hosts.push(setting[1]!);
+  }
+  const real = hosts.filter((h) => !EXAMPLE_HOST.test(h));
+  return real.length > 0 && real.every(isLocalHost);
+}
+
+/** End-to-end tests and maintenance scripts (scripts/, root-level Node scripts). */
+const isTestOrScript = (file: SourceFile, allFiles: SourceFile[]) =>
+  (isTestOrDoc(file.path) && !DOCS.test(file.path)) || isNodeScript(file, allFiles);
+
+// ------------------------------------------------------------------ guards
+
+const STOPS =
+  /\bthrow\b|process\.exit\(|\braise\b|\bpanic\(|log\.Fatal|sys\.exit\(|\bexit\(\s*1\s*\)/;
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * The fallback can never be used: the same file stops the app when the variable is missing, e.g.
+ * if (isProduction && !process.env.SESSION_SECRET) throw new Error(...).
+ */
+function isGuardedByStop(file: SourceFile, name: string): boolean {
+  const n = escapeRe(name);
+  const missing = new RegExp(
+    String.raw`!\s*(?:process\.env(?:\.${n}\b|\[\s*['"]${n}['"]\s*\])|Deno\.env\.get\(\s*['"]${n}['"]\s*\)|import\.meta\.env\.${n}\b)` +
+      String.raw`|process\.env\.${n}\s*={2,3}\s*(?:undefined|null|''|"")` +
+      String.raw`|\bnot\s+os\.(?:environ\.get|getenv)\(\s*['"]${n}['"]` +
+      String.raw`|['"]${n}['"]\s+not\s+in\s+os\.environ`,
+  );
+  return file.lines.some(
+    (line, i) => missing.test(line) && file.lines.slice(i, i + 4).some((l) => STOPS.test(l)),
+  );
+}
+
 /**
  * weak (a public, well-known value) → critical; short or hardcoded → high. Tests and docs → medium:
- * probably an example, but a real secret there is exposed all the same.
+ * probably an example, but a real secret there is exposed all the same. Files that only point to
+ * the developer's machine: .env → medium, e2e tests and maintenance scripts → low.
  */
-function severityOf(path: string, s: Strength): Severity {
-  if (isTestOrDoc(path)) return 'medium';
+function severityOf(path: string, s: Strength, local: 'script' | 'env' | false): Severity {
+  if (local === 'script') return 'low';
+  if (local === 'env' || isTestOrDoc(path)) return 'medium';
   if (s === 'weak' && !isLocalComposeFile(path)) return 'critical';
   return 'high';
 }
 
-function check(file: SourceFile): Finding[] {
+function check(file: SourceFile, allFiles: SourceFile[]): Finding[] {
   const unquoted = isUnquotedConfig(file.path);
   const example = isTestOrDoc(file.path);
+  const onlyLocal = pointsOnlyToLocalHosts(file);
+  const local =
+    onlyLocal && isTestOrScript(file, allFiles)
+      ? 'script'
+      : onlyLocal && DOTENV.test(file.path)
+        ? 'env'
+        : false;
   const yaml = YAML.test(file.path);
   let devSection = false;
   const findings: Finding[] = [];
@@ -268,13 +340,14 @@ function check(file: SourceFile): Finding[] {
     for (const m of matchesOnLine(line, unquoted)) {
       // In tests and docs, obvious placeholders ("your-secret-here") are just instructions.
       if (example && PLACEHOLDER.test(m.value)) continue;
+      if (m.fallback && isGuardedByStop(file, m.name)) continue;
       const s = strength(m.value);
       findings.push({
         ruleId: ID,
         file: file.path,
         line: i + 1,
         column: m.column,
-        severity: severityOf(file.path, s),
+        severity: severityOf(file.path, s, local),
         evidence: maskValueAt(line, m.value, m.valueIndex),
         details: {
           name: m.name,
@@ -282,6 +355,7 @@ function check(file: SourceFile): Finding[] {
           strength: s,
           length: String(m.value.length),
           fallback: String(m.fallback),
+          ...(local && { local: 'true' }),
         },
       });
     }
@@ -323,6 +397,16 @@ const hasPassword = (fs: Finding[]) => fs.some((f) => d(f, 'kind') === 'password
 const composeFiles = (fs: Finding[]) => [
   ...new Set(fs.filter((f) => isLocalComposeFile(f.file)).map((f) => f.file)),
 ];
+
+const LOCAL_NOTE = {
+  en: 'They only point to your own machine (localhost), so the risk is low as long as this secret is never used in production.',
+  es: 'Solo apuntan a tu propia máquina (localhost), así que el riesgo es bajo siempre que este secreto no se use nunca en producción.',
+};
+
+function withLocalNote(explain: string, fs: Finding[], lang: 'en' | 'es'): string {
+  const files = [...new Set(fs.filter((f) => d(f, 'local') === 'true').map((f) => f.file))];
+  return files.length === 0 ? explain : `${explain}\n${files.join(', ')}: ${LOCAL_NOTE[lang]}`;
+}
 
 const EXPLAIN_EN =
   'Your app uses this secret to sign login sessions and tokens: it is the proof that a user ' +
@@ -421,10 +505,10 @@ function fixPromptEs(fs: Finding[]): string {
 
 export const secret002: Rule = {
   id: ID,
-  severity: 'critical', // weak values; short/hardcoded ones and local compose files are high; tests and docs medium
+  severity: 'critical', // weak; short/hardcoded and local compose files high; tests, docs and local .env medium; local scripts low
   category: 'secrets',
   appliesTo,
-  check: ({ files }) => ({ findings: files.flatMap(check) }),
+  check: ({ files, allFiles }) => ({ findings: files.flatMap((f) => check(f, allFiles)) }),
   text: {
     en: {
       title: 'Weak or hardcoded app secret (sessions, login tokens, admin password)',
@@ -434,7 +518,7 @@ export const secret002: Rule = {
           compose.length === 0
             ? EXPLAIN_EN
             : `${EXPLAIN_EN}\n${compose.join(', ')}: If you only use this file locally, the risk is low; if you deploy with it, anyone can forge sessions.`;
-        return withExampleNote(base, fs, 'en');
+        return withExampleNote(withLocalNote(base, fs, 'en'), fs, 'en');
       },
       fix: (fs) =>
         [
@@ -461,7 +545,7 @@ export const secret002: Rule = {
           compose.length === 0
             ? EXPLAIN_ES
             : `${EXPLAIN_ES}\n${compose.join(', ')}: Si solo usas este fichero en local, el riesgo es bajo; si despliegas con él, cualquiera puede falsificar sesiones.`;
-        return withExampleNote(base, fs, 'es');
+        return withExampleNote(withLocalNote(base, fs, 'es'), fs, 'es');
       },
       fix: (fs) =>
         [
