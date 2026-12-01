@@ -4,7 +4,7 @@ import { scan } from '../../src/scanner.js';
 import { runRule } from '../helpers/source.js';
 
 const PW = 'FAKE-TEST-pw-0000000000';
-const SUPA_HOST = 'db.faketestref000000.supabase.co';
+const SUPA_HOST = 'db.faketestrefabcdefghi.supabase.co'; // 20-letter project ref
 const POOLER = 'aws-0-eu-central-1.pooler.supabase.com';
 
 const findings = (files: Record<string, string>, tracked: Record<string, boolean> = {}) =>
@@ -21,7 +21,7 @@ describe('SECRET-003 positives', () => {
     ['postgresql', `const url = "postgresql://postgres:${PW}@${SUPA_HOST}:5432/postgres";`],
     [
       'Supabase pooler',
-      `DATABASE_URL="postgres://postgres.faketestref000000:${PW}@${POOLER}:6543/postgres?pgbouncer=true"`,
+      `DATABASE_URL="postgres://postgres.faketestrefabcdefghi:${PW}@${POOLER}:6543/postgres?pgbouncer=true"`,
     ],
     ['mysql', `const db = mysql.createPool('mysql://app:${PW}@db.prod.fake-test.com:3306/app');`],
     ['mongodb+srv', `MONGO_URI=mongodb+srv://app:${PW}@cluster0.fake-test.mongodb.net/app`],
@@ -115,6 +115,17 @@ describe('SECRET-003 negatives', () => {
     ['env reference', 'const url = process.env.DATABASE_URL;'],
     ['a parser regex', 'const re = /postgres:\\/\\/(.*):(.*)@(.*)\\/(.*)/;'],
     ['another scheme', `redis://default:${PW}@${SUPA_HOST}:6379`],
+    ['Spanish placeholder', `postgresql://postgres:TU_CONTRASEÑA@${SUPA_HOST}:5432/postgres`],
+    ['Portuguese placeholder', `postgresql://postgres:SUA_SENHA@${SUPA_HOST}:5432/postgres`],
+    [
+      'Portuguese placeholder host',
+      `postgresql://postgres:${PW}@db.SEU_PROJETO.supabase.co/postgres`,
+    ],
+    ['upper-case placeholder host', `postgresql://postgres:${PW}@DB_HOST/postgres`],
+    ['made-up Supabase host', `postgres://u:${PW}@production.supabase.co/postgres`],
+    ['made-up Supabase ref', `postgres://u:${PW}@db.curto.supabase.co/postgres`],
+    ['made-up pooler host', `postgres://u.ref:${PW}@aws.pooler.supabase.com/postgres`],
+    ['one-character password', `postgres://postgres:x@${SUPA_HOST}/postgres`],
   ])('ignores %s', (_name, line) => {
     expect(findings({ 'server/db.ts': line })).toEqual([]);
   });

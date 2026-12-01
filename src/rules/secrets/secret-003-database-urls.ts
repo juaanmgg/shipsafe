@@ -18,21 +18,46 @@ const DB_URL =
 const LOCKFILE =
   /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lock)$/;
 
-/** [YOUR-PASSWORD], <password>, {password}, ${DB_PASSWORD}, $PGPASSWORD, %s, ****, "password"... */
+/** "your password" / "your project" in Spanish, Portuguese, French and German. */
+const PLACEHOLDER_I18N =
+  /contrase|senha|passwort|mot_?de_?passe|^(?:tu|su|seu|sua|ton|votre|dein)[_-]|[_.-](?:tu|su|seu|sua)[_-]/i;
+
+/**
+ * [YOUR-PASSWORD], <password>, {password}, ${DB_PASSWORD}, $PGPASSWORD, %s, ****, "password",
+ * TU_CONTRASEÑA, SUA_SENHA... and one or two characters ("x"), which only appear in tests.
+ */
 function isPlaceholderPassword(pw: string): boolean {
   return (
+    pw.length <= 2 ||
     PLACEHOLDER.test(pw) ||
+    PLACEHOLDER_I18N.test(pw) ||
     /^[[{<$%]/.test(pw) ||
     /[\]}>]$/.test(pw) ||
     /^(?:password|passwd|pass|pwd|pw|secret|db_?password)$/i.test(pw)
   );
 }
 
-/** A real host name; not "host", "<host>", "${HOST}", "your-project.supabase.co"... */
+/**
+ * Supabase hosts have a fixed shape: db.<20-letter project ref>.supabase.co, or the pooler
+ * aws-0-<region>.pooler.supabase.com. Anything else (production.supabase.co) is made up.
+ */
+function isMadeUpSupabaseHost(host: string): boolean {
+  const h = host.toLowerCase();
+  if (h.endsWith('.supabase.co')) return !/^(?:db\.)?[a-z]{20}\.supabase\.co$/.test(h);
+  if (h.endsWith('.supabase.com')) return !/^aws-\d+-[a-z0-9-]+\.pooler\.supabase\.com$/.test(h);
+  return false;
+}
+
+/**
+ * A real host name; not "host", "<host>", "${HOST}", "db.SEU_PROJETO.supabase.co"... Host names
+ * have no "_" and are written in lowercase, so either one means it is a placeholder.
+ */
 function isPlaceholderHost(host: string): boolean {
   return (
-    !/^[A-Za-z0-9._-]+$/.test(host) ||
+    !/^[a-z0-9.-]+$/.test(host) ||
+    isMadeUpSupabaseHost(host) ||
     PLACEHOLDER.test(host) ||
+    PLACEHOLDER_I18N.test(host) ||
     /^(?:host|hostname|server|domain|db_?host)$/i.test(host) ||
     /(?:^|\.)example\.(?:com|org|net)$/i.test(host) ||
     /(?:^|\.)(?:project[-_]?ref|ref)\.supabase\.(?:co|com)$/i.test(host)
