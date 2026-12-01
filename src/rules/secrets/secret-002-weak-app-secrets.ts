@@ -3,6 +3,7 @@ import { maskLine, maskSecret } from '../../mask.js';
 import type { Finding, Rule, Severity, SourceFile } from '../../types.js';
 import { isNodeScript } from '../shared/client-files.js';
 import { at, bullets, detail as d } from '../shared/prompt.js';
+import { gitDetail, withEnvGitNote } from '../shared/env-files.js';
 import { isTestOrDoc, PLACEHOLDER, withExampleNote } from '../shared/test-or-doc.js';
 
 const ID = 'SECRET-002';
@@ -356,6 +357,7 @@ function check(file: SourceFile, allFiles: SourceFile[]): Finding[] {
           length: String(m.value.length),
           fallback: String(m.fallback),
           ...(local && { local: 'true' }),
+          ...gitDetail(file),
         },
       });
     }
@@ -518,7 +520,12 @@ export const secret002: Rule = {
           compose.length === 0
             ? EXPLAIN_EN
             : `${EXPLAIN_EN}\n${compose.join(', ')}: If you only use this file locally, the risk is low; if you deploy with it, anyone can forge sessions.`;
-        return withExampleNote(withLocalNote(base, fs, 'en'), fs, 'en');
+        return withEnvGitNote(
+          withExampleNote(withLocalNote(base, fs, 'en'), fs, 'en'),
+          fs,
+          'en',
+          'secret',
+        );
       },
       fix: (fs) =>
         [
@@ -545,7 +552,12 @@ export const secret002: Rule = {
           compose.length === 0
             ? EXPLAIN_ES
             : `${EXPLAIN_ES}\n${compose.join(', ')}: Si solo usas este fichero en local, el riesgo es bajo; si despliegas con él, cualquiera puede falsificar sesiones.`;
-        return withExampleNote(withLocalNote(base, fs, 'es'), fs, 'es');
+        return withEnvGitNote(
+          withExampleNote(withLocalNote(base, fs, 'es'), fs, 'es'),
+          fs,
+          'es',
+          'secret',
+        );
       },
       fix: (fs) =>
         [

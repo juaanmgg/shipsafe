@@ -11,6 +11,11 @@ export interface SourceFile {
   path: string;
   content: string;
   lines: string[];
+  /**
+   * Whether git tracks this file: true when it is versioned, false when the folder is a git
+   * repository and the file is not in it, undefined when that is unknown (no git, not a repo).
+   */
+  tracked?: boolean;
 }
 
 export interface RuleContext {

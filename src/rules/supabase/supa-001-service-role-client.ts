@@ -2,6 +2,7 @@ import { maskLine, maskSecret } from '../../mask.js';
 import type { Finding, Rule, SourceFile } from '../../types.js';
 import { isBrowserFile, isNodeScript, PUBLIC_ENV_PREFIX } from '../shared/client-files.js';
 import { at, bullets, detail as d } from '../shared/prompt.js';
+import { gitDetail, isEnvFile, withEnvGitNote } from '../shared/env-files.js';
 import { isTestOrDoc, withExampleNote } from '../shared/test-or-doc.js';
 
 const ID = 'SUPA-001';
@@ -46,8 +47,6 @@ const PLACEHOLDER = /x{4,}|your|example|placeholder|<|\.\.\./i;
 
 const LOCKFILE =
   /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lock)$/;
-/** .env, .env.production, ".env copy"... */
-const isEnvFile = (path: string) => /^\.env\b/.test(path.split('/').pop() ?? '');
 /** VITE_SUPABASE_SERVICE_ROLE_KEY=..., NEXT_PUBLIC_X: ..., ENV VITE_X=... */
 const PUBLIC_ASSIGNMENT = new RegExp(String.raw`${PUBLIC_ENV_PREFIX}[A-Z0-9_]*['"]?\s*[=:]`);
 
@@ -110,7 +109,12 @@ function check(file: SourceFile, place: Place): Finding[] {
         column: index + 1,
         ...(example && { severity: 'medium' as const }),
         evidence: maskLine(line, [key]),
-        details: { kind: 'hardcoded', masked: maskSecret(key), runsIn: keyPlace },
+        details: {
+          kind: 'hardcoded',
+          masked: maskSecret(key),
+          runsIn: keyPlace,
+          ...gitDetail(file),
+        },
       });
     }
 
@@ -132,7 +136,7 @@ function check(file: SourceFile, place: Place): Finding[] {
 
 /** Gitignored .env files: only keys in public-prefixed variables, which the build publishes. */
 function checkIgnoredEnv(file: SourceFile): Finding[] {
-  return check(file, 'server')
+  return check({ ...file, tracked: undefined }, 'server')
     .filter((f) => d(f, 'runsIn') === 'public-env')
     .map((f) => ({ ...f, details: { ...f.details, gitignored: 'true' } }));
 }
@@ -160,6 +164,10 @@ function serverHow(fs: Finding[], lang: 'en' | 'es'): string {
   const edge = files.some((p) => /(?:^|\/)supabase\/functions\//.test(p));
   const sql = files.some((p) => p.endsWith('.sql'));
   const env = files.some(isEnvFile);
+  // .env files that only exist locally just need .gitignore; versioned ones must leave git too.
+  const envOnlyLocal = fs
+    .filter((f) => isEnvFile(f.file))
+    .every((f) => d(f, 'git') === 'untracked');
   const other = files.some(
     (p) => !/(?:^|\/)supabase\/functions\//.test(p) && !p.endsWith('.sql') && !isEnvFile(p),
   );
@@ -170,7 +178,9 @@ function serverHow(fs: Finding[], lang: 'en' | 'es'): string {
     sql &&
       'for SQL (for example cron jobs that call your functions), Supabase Vault, read from vault.decrypted_secrets',
     env &&
-      'for .env files, keep the file out of git: add it to .gitignore and remove it from the repository with git rm --cached',
+      (envOnlyLocal
+        ? 'for .env files, keep the file out of git: add it to .gitignore before your next commit'
+        : 'for .env files, keep the file out of git: add it to .gitignore and remove it from the repository with git rm --cached'),
   ];
   const es = [
     edge &&
@@ -179,7 +189,9 @@ function serverHow(fs: Finding[], lang: 'en' | 'es'): string {
     sql &&
       'en SQL (por ejemplo tareas cron que llaman a tus funciones), Supabase Vault, leyendo de vault.decrypted_secrets',
     env &&
-      'en los ficheros .env, saca el fichero de git: añádelo a .gitignore y quítalo del repositorio con git rm --cached',
+      (envOnlyLocal
+        ? 'en los ficheros .env, deja el fichero fuera de git: añádelo a .gitignore antes de tu próximo commit'
+        : 'en los ficheros .env, saca el fichero de git: añádelo a .gitignore y quítalo del repositorio con git rm --cached'),
   ];
   return (lang === 'en' ? en : es).filter(Boolean).join('; ');
 }
@@ -208,7 +220,7 @@ function explainEn(fs: Finding[]): string {
   const parts = [EXPLAIN_KEY_EN + (browser.length > 0 ? EXPLAIN_BROWSER_EN : '')];
   if (publicEnv.length > 0) parts.push(`${where(publicEnv)}: ${EXPLAIN_PUBLIC_ENV_EN}`);
   if (server.length > 0) parts.push(`${where(server)}: ${EXPLAIN_SERVER_EN}`);
-  return withExampleNote(parts.join('\n').trim(), fs, 'en');
+  return withEnvGitNote(withExampleNote(parts.join('\n').trim(), fs, 'en'), fs, 'en', 'key');
 }
 
 const ROTATE_EN =
@@ -333,7 +345,7 @@ function explainEs(fs: Finding[]): string {
   const parts = [EXPLAIN_KEY_ES + (browser.length > 0 ? EXPLAIN_BROWSER_ES : '')];
   if (publicEnv.length > 0) parts.push(`${where(publicEnv)}: ${EXPLAIN_PUBLIC_ENV_ES}`);
   if (server.length > 0) parts.push(`${where(server)}: ${EXPLAIN_SERVER_ES}`);
-  return withExampleNote(parts.join('\n').trim(), fs, 'es');
+  return withEnvGitNote(withExampleNote(parts.join('\n').trim(), fs, 'es'), fs, 'es', 'key');
 }
 
 const ROTATE_ES =

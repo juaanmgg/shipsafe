@@ -1,5 +1,7 @@
+import { execFile } from 'node:child_process';
 import { readFile, stat } from 'node:fs/promises';
 import { join, posix } from 'node:path';
+import { promisify } from 'node:util';
 import fg from 'fast-glob';
 import ignore, { type Ignore } from 'ignore';
 import type { SourceFile } from './types.js';
@@ -53,9 +55,30 @@ function looksBinary(buf: Buffer): boolean {
   return false;
 }
 
+const execFileAsync = promisify(execFile);
+
+/**
+ * Paths that git tracks under `root`, relative to it (`git ls-files`). Undefined when `root` is not
+ * inside a git repository or git is not installed. It only reads the local index: no network.
+ */
+export async function gitTrackedFiles(root: string): Promise<Set<string> | undefined> {
+  try {
+    const { stdout } = await execFileAsync(
+      'git',
+      // fsmonitor off: never start a helper program configured in the repository.
+      ['-c', 'core.fsmonitor=false', 'ls-files', '-z', '--cached'],
+      { cwd: root, maxBuffer: 256 * 1024 * 1024, timeout: 30_000, windowsHide: true },
+    );
+    return new Set(stdout.split('\0').filter(Boolean));
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Lists the project's files, honouring every .gitignore in the tree and skipping
- * node_modules, .git, binary files and files larger than 1 MB.
+ * node_modules, .git, binary files and files larger than 1 MB. Inside a git repository, each file
+ * says whether git tracks it.
  */
 export async function walk(root: string): Promise<WalkResult> {
   const entries = await fg('**/*', {
@@ -75,10 +98,14 @@ export async function walk(root: string): Promise<WalkResult> {
     scopes.push({ dir: dir === '.' ? '' : dir, ig: ignore().add(rules) });
   }
 
+  const tracked = await gitTrackedFiles(root);
+
   const result: WalkResult = { files: [], ignoredEnvFiles: [], skipped: [] };
   for (const path of entries) {
-    const ignored = isIgnored(path, scopes);
-    if (ignored && !ENV_FILE.test(posix.basename(path))) continue;
+    const isEnv = ENV_FILE.test(posix.basename(path));
+    // A .env file committed before it was added to .gitignore is still in the repository.
+    const ignored = isIgnored(path, scopes) && !(isEnv && tracked?.has(path));
+    if (ignored && !isEnv) continue;
 
     const ext = posix.extname(path).slice(1).toLowerCase();
     if (BINARY_EXTENSIONS.has(ext)) {
@@ -96,7 +123,8 @@ export async function walk(root: string): Promise<WalkResult> {
       continue;
     }
     const content = buf.toString('utf8');
-    const file = { path, content, lines: content.split(/\r?\n/) };
+    const file: SourceFile = { path, content, lines: content.split(/\r?\n/) };
+    if (tracked) file.tracked = tracked.has(path);
     if (ignored) result.ignoredEnvFiles.push(file);
     else result.files.push(file);
   }

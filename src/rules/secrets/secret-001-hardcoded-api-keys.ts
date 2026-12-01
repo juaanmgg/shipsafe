@@ -2,6 +2,7 @@ import { maskLine, maskSecret } from '../../mask.js';
 import type { Finding, Rule, SourceFile } from '../../types.js';
 import { isBrowserFile, PUBLIC_ENV_PREFIX } from '../shared/client-files.js';
 import { at, bullets, detail as d, uniqueBy } from '../shared/prompt.js';
+import { gitDetail, withEnvGitNote } from '../shared/env-files.js';
 import { isTestOrDoc, PLACEHOLDER, withExampleNote } from '../shared/test-or-doc.js';
 
 interface Provider {
@@ -98,6 +99,7 @@ function check(file: SourceFile, allFiles: SourceFile[]): Finding[] {
             dashboard: p.dashboard,
             envVar: p.envVar,
             runsIn: runsIn(file, allFiles, line),
+            ...gitDetail(file),
           },
         });
       }
@@ -306,13 +308,13 @@ export const secret001: Rule = {
   text: {
     en: {
       title: 'API key written directly in the code',
-      explain: (fs) => withExampleNote(EXPLAIN_EN, fs, 'en'),
+      explain: (fs) => withEnvGitNote(withExampleNote(EXPLAIN_EN, fs, 'en'), fs, 'en', 'key'),
       fix: fixEn,
       fixPrompt: fixPromptEn,
     },
     es: {
       title: 'Clave de API escrita directamente en el código',
-      explain: (fs) => withExampleNote(EXPLAIN_ES, fs, 'es'),
+      explain: (fs) => withEnvGitNote(withExampleNote(EXPLAIN_ES, fs, 'es'), fs, 'es', 'key'),
       fix: fixEs,
       fixPrompt: fixPromptEs,
     },

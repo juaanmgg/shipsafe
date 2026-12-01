@@ -9,8 +9,14 @@ export function runRule(
   rule: Rule,
   files: Record<string, string>,
   ignoredEnv: Record<string, string> = {},
+  /** Git status of each path (true = tracked); paths left out are unknown, as outside a repo. */
+  tracked: Record<string, boolean> = {},
 ): RuleResult {
-  const all = Object.entries(files).map(([p, c]) => source(p, c));
+  const all = Object.entries(files).map(([p, c]) => {
+    const file = source(p, c);
+    if (p in tracked) file.tracked = tracked[p];
+    return file;
+  });
   return rule.check({
     root: '/project',
     files: all.filter(rule.appliesTo),

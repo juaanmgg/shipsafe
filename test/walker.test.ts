@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { walk, MAX_FILE_SIZE } from '../src/walker.js';
 import { makeProject } from './helpers/tmp-project.js';
@@ -97,5 +99,70 @@ describe('walk', () => {
     });
     expect(files).toEqual(['small.js']);
     expect(skipped).toEqual([{ path: 'big.js', reason: 'too-large' }]);
+  });
+});
+
+/** Runs git in a test folder, with no global or system config. */
+function git(cwd: string, ...args: string[]) {
+  execFileSync('git', args, {
+    cwd,
+    stdio: 'ignore',
+    env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+  });
+}
+
+describe('walk inside a git repository', () => {
+  it('leaves tracked undefined when the folder is not a git repository', async () => {
+    const p = makeProject({ '.env': 'A=1', 'src/a.ts': 'x' });
+    cleanup = p.cleanup;
+    const { files } = await walk(p.root);
+    expect(files.map((f) => f.tracked)).toEqual([undefined, undefined]);
+  });
+
+  it('marks which files git tracks', async () => {
+    const p = makeProject({
+      '.gitignore': '.env.dev\n',
+      '.env': 'A=1',
+      '.env.local': 'A=1',
+      '.env.dev': 'A=1',
+      'src/a.ts': 'x',
+    });
+    cleanup = p.cleanup;
+    git(p.root, 'init', '-q');
+    git(p.root, 'add', '.gitignore', '.env', 'src/a.ts');
+    const res = await walk(p.root);
+    const tracked = Object.fromEntries(res.files.map((f) => [f.path, f.tracked]));
+    expect(tracked).toEqual({
+      '.env': true,
+      '.env.local': false,
+      '.gitignore': true,
+      'src/a.ts': true,
+    });
+    expect(res.ignoredEnvFiles.map((f) => [f.path, f.tracked])).toEqual([['.env.dev', false]]);
+  });
+
+  it('treats a gitignored .env file that was committed anyway as part of the project', async () => {
+    const p = makeProject({ '.gitignore': '.env\n', '.env': 'A=1' });
+    cleanup = p.cleanup;
+    git(p.root, 'init', '-q');
+    git(p.root, 'add', '-f', '.env');
+    const res = await walk(p.root);
+    expect(res.files.map((f) => [f.path, f.tracked])).toEqual([
+      ['.env', true],
+      ['.gitignore', false],
+    ]);
+    expect(res.ignoredEnvFiles).toEqual([]);
+  });
+
+  it('uses paths relative to the scanned folder when it is a sub-folder of the repository', async () => {
+    const p = makeProject({ 'apps/web/.env': 'A=1', 'apps/web/.env.local': 'A=1' });
+    cleanup = p.cleanup;
+    git(p.root, 'init', '-q');
+    git(p.root, 'add', 'apps/web/.env');
+    const res = await walk(join(p.root, 'apps/web'));
+    expect(res.files.map((f) => [f.path, f.tracked])).toEqual([
+      ['.env', true],
+      ['.env.local', false],
+    ]);
   });
 });
