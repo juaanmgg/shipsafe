@@ -75,6 +75,93 @@ describe('SECRET-001 negatives', () => {
   });
 });
 
+// Same kinds of negative controls as the secret-discovery eval of openai/codex-security: env
+// references, placeholders, public keys, public identifiers and digests (ideas only, no code).
+const PUBLIC_PEM =
+  '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAFAKETESTFAKETESTFAKETESTFAKETESTFAKETEST000=\n-----END PUBLIC KEY-----';
+const HEX64 = '0123456789abcdef'.repeat(4);
+
+describe('SECRET-001 negative controls', () => {
+  it.each([
+    // References to the environment, in every language and config format.
+    [
+      'env: Python os.environ',
+      'app/ai.py',
+      'client = OpenAI(api_key=os.environ["OPENAI_API_KEY"])',
+    ],
+    ['env: Python os.getenv', 'app/ai.py', 'key = os.getenv("ANTHROPIC_API_KEY")'],
+    ['env: Deno', 'supabase/functions/ai/index.ts', "const key = Deno.env.get('OPENAI_API_KEY');"],
+    [
+      'env: compose interpolation',
+      'docker-compose.yml',
+      '      - OPENAI_API_KEY=${OPENAI_API_KEY}',
+    ],
+    [
+      'env: CI secret',
+      '.github/workflows/ci.yml',
+      '  OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}',
+    ],
+    // Placeholders, also in example env files.
+    [
+      'placeholder: YOUR_..._HERE and <replace-with-secret>',
+      'examples/settings.env.example',
+      'OPENAI_API_KEY=YOUR_OPENAI_API_KEY_HERE\nANTHROPIC_API_KEY=<replace-with-secret>',
+    ],
+    [
+      'placeholder: REPLACE inside a key-shaped value',
+      '.env.example',
+      'OPENAI_API_KEY=sk-proj-REPLACE_WITH_YOUR_KEY_000000000000000000000000',
+    ],
+    ['placeholder: ellipsis', 'src/a.ts', '// the key looks like sk-ant-api03-...'],
+    ['placeholder: asterisks', 'src/a.ts', `const k = "sk-proj-${'*'.repeat(40)}";`],
+    ['placeholder: REDACTED', 'src/a.ts', `const k = "sk-ant-api03-REDACTED${'0'.repeat(32)}";`],
+    ['placeholder: dummy', 'src/a.ts', `const k = "sk-proj-dummy${'0'.repeat(36)}";`],
+    // Public keys and public identifiers.
+    ['public key: PEM', 'config/public.pem', PUBLIC_PEM],
+    ['public id: client id', 'src/constants.py', 'PUBLIC_CLIENT_ID = "delivery-worker"'],
+    [
+      'public id: Google OAuth client id',
+      '.env',
+      'GOOGLE_CLIENT_ID=1234-fake.apps.googleusercontent.com',
+    ],
+    [
+      'public id: Stripe publishable key in a public env var',
+      '.env',
+      'VITE_STRIPE_PUBLISHABLE_KEY=pk_live_FAKETEST0000000000000000',
+    ],
+    [
+      'public id: AWS account id and ARN',
+      'src/a.ts',
+      'const arn = "arn:aws:iam::123456789012:role/app";',
+    ],
+    ['public id: GitHub App client id', 'src/a.ts', 'const clientId = "Iv1.FAKETEST00000000";'],
+    // Digests.
+    ['digest: SHA-256', 'src/constants.py', `CONTENT_SHA256 = "${HEX64}"`],
+    ['digest: git commit', 'src/a.ts', `const commit = "${HEX64.slice(0, 40)}";`],
+    [
+      'digest: SRI hash that contains AKIA',
+      'index.html',
+      '<script src="x.js" integrity="sha384-AKIAFAKETEST0000000AbCdEfGhIjKlMnOpQrStUvWxYz"></script>',
+    ],
+    [
+      'digest: base64 blob that contains AKIA',
+      'src/a.ts',
+      'const b = "Zm9v+AKIAFAKETEST00000000/YmFy";',
+    ],
+  ])('ignores %s', (_name, path, content) => {
+    expect(findings({ [path]: content })).toEqual([]);
+  });
+
+  it.each([
+    ['ini', 'aws_access_key_id = ' + AWS],
+    ['env', 'AWS_ACCESS_KEY_ID=' + AWS],
+    ['quoted', `const id = "${AWS}";`],
+    ['JSON', `{"accessKeyId":"${AWS}"}`],
+  ])('still finds an AWS key id in %s', (_name, line) => {
+    expect(findings({ 'config/aws.txt': line })).toHaveLength(1);
+  });
+});
+
 describe('SECRET-001 in tests and docs', () => {
   const line = `const key = "${OPENAI_PROJ}";`;
 

@@ -32,7 +32,11 @@ const PASSWORD_PATTERNS = [/(?:admin|superuser)(?:password|pass|pwd)$/];
 
 const normalize = (name: string) => name.toLowerCase().replace(/[^a-z0-9]/g, '');
 
+/** JWT_SECRET_SHA256, ADMIN_PASSWORD_HASH...: a digest of the secret, not the secret itself. */
+const DIGEST_NAME = /(?:hash|hashed|sha\d*|md5|digest|fingerprint|checksum)$/;
+
 function secretKind(name: string): 'signing' | 'password' | undefined {
+  if (DIGEST_NAME.test(normalize(name))) return undefined;
   // For dotted names (settings.SECRET_KEY, spring.jwt.secret) try every trailing part.
   const parts = name.split('.');
   for (let i = parts.length - 1; i >= 0; i--) {
@@ -102,6 +106,7 @@ function isNotALiteral(value: string, name: string): boolean {
   if (/^[A-Z][A-Z0-9_]{2,}$/.test(v)) return true; // 'JWT_SECRET': the name of an env var
   if (normalize(v) === normalize(name)) return true; // secret_key: 'secret_key' (a field name)
   if (/^(?:true|false|null|none|nil|undefined|required|string|env)$/i.test(v)) return true;
+  if (/^<[^<>]+>$/.test(v)) return true; // <replace-with-secret>: a template never filled in
   if (/^[A-Z][a-z]+(?: [A-Za-z]+)+$/.test(v)) return true; // 'Secret key' (a UI label)
   return false;
 }

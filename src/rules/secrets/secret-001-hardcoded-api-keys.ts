@@ -41,7 +41,8 @@ const PROVIDERS: Provider[] = [
   },
   {
     name: 'AWS',
-    pattern: /(?<![A-Z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Z0-9])/g,
+    // Not inside a longer token or a base64 blob (an SRI hash such as "sha384-...AKIA...").
+    pattern: /(?<![A-Za-z0-9+/-])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9+/])/g,
     dashboard: 'https://console.aws.amazon.com/iam/home#/security_credentials',
     envVar: 'AWS_ACCESS_KEY_ID',
   },

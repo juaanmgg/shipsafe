@@ -203,6 +203,59 @@ describe('SECRET-002 negatives', () => {
   });
 });
 
+// Same kinds of negative controls as the secret-discovery eval of openai/codex-security: env
+// references, placeholders, public keys, public identifiers and digests (ideas only, no code).
+describe('SECRET-002 negative controls', () => {
+  const PEM =
+    '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAFAKETESTFAKETESTFAKETESTFAKETESTFAKETEST000=\n-----END PUBLIC KEY-----';
+  const HEX64 = '0123456789abcdef'.repeat(4);
+
+  it.each([
+    // References to the environment.
+    ['src/auth.ts', "const s = process.env['JWT_SECRET'];"],
+    ['supabase/functions/a/index.ts', "const s = Deno.env.get('JWT_SECRET');"],
+    ['config/initializers/session.rb', "secret = ENV['SECRET_KEY_BASE']"],
+    ['config/initializers/session.rb', "secret = ENV.fetch('SECRET_KEY_BASE')"],
+    ['main.go', 'secret := os.Getenv("JWT_SECRET")'],
+    ['app/config.py', 'SECRET_KEY = os.environ.get("SECRET_KEY")'],
+    ['.github/workflows/deploy.yml', '        JWT_SECRET: ${{ secrets.JWT_SECRET }}'],
+    // Placeholders: a template value that was never filled in.
+    ['.env', 'SESSION_SECRET=<replace-with-secret>'],
+    ['src/config.ts', "export const JWT_SECRET = '<your-secret>';"],
+    ['config.yml', 'jwt_secret: "<generate with openssl rand -base64 48>"'],
+    // Public keys: the public half of a JWT key pair is meant to be shared.
+    ['src/auth.ts', `const JWT_PUBLIC_KEY = \`${PEM}\`;`],
+    ['config/public.pem', PEM],
+    // Public identifiers and token settings that are not secrets.
+    ['src/auth.ts', "const JWT_ISSUER = 'delivery-worker';"],
+    ['src/auth.ts', "const JWT_AUDIENCE = 'authenticated';"],
+    ['src/auth.ts', "const JWT_ALGORITHM = 'HS256';"],
+    ['src/auth.ts', "const SESSION_COOKIE_NAME = 'session';"],
+    ['src/auth.ts', "const SECRET_KEY_ID = 'key-2024-01';"],
+    ['src/constants.py', 'PUBLIC_CLIENT_ID = "delivery-worker"'],
+    ['config/service.json', '{"account": {"client_id": "delivery-worker"}}'],
+    ['.env', 'SESSION_SECRET_LENGTH=64'],
+    // Digests of a secret are not the secret.
+    ['src/constants.py', `CONTENT_SHA256 = "${HEX64}"`],
+    ['src/auth.ts', `const JWT_SECRET_SHA256 = '${HEX64}';`],
+    ['src/auth.ts', `const JWT_SECRET_HASH = '${HEX64}';`],
+    [
+      'src/seed.ts',
+      "const ADMIN_PASSWORD_HASH = '$2b$10$FAKETESTFAKETESTFAKETEOabcdefghijklmnopqrstu';",
+    ],
+  ])('ignores %s: %s', (path, code) => {
+    expect(findings({ [path]: code })).toEqual([]);
+  });
+
+  it('still reports "your-..." values, which people do deploy (e.g. Supabase self-hosting docs)', () => {
+    expect(findings({ '.env': 'JWT_SECRET=your-super-secret-jwt-token' })).toHaveLength(1);
+  });
+
+  it('still reports a secret whose name merely contains a digest word', () => {
+    expect(findings({ 'src/auth.ts': "const HASH_JWT_SECRET = 'secret';" })).toHaveLength(1);
+  });
+});
+
 describe('SECRET-002 in tests and docs', () => {
   it.each([
     ['README.md', 'export JWT_SECRET=secret'],
