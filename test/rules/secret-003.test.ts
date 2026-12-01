@@ -1,0 +1,223 @@
+import { describe, expect, it } from 'vitest';
+import { secret003 } from '../../src/rules/secrets/secret-003-database-urls.js';
+import { scan } from '../../src/scanner.js';
+import { runRule } from '../helpers/source.js';
+
+const PW = 'FAKE-TEST-pw-0000000000';
+const SUPA_HOST = 'db.faketestref000000.supabase.co';
+const POOLER = 'aws-0-eu-central-1.pooler.supabase.com';
+
+const findings = (files: Record<string, string>, tracked: Record<string, boolean> = {}) =>
+  runRule(secret003, files, {}, tracked).findings;
+const one = (path: string, code: string) => {
+  const res = findings({ [path]: code });
+  expect(res).toHaveLength(1);
+  return res[0]!;
+};
+
+describe('SECRET-003 positives', () => {
+  it.each([
+    ['postgres', `DATABASE_URL=postgres://postgres:${PW}@${SUPA_HOST}:5432/postgres`],
+    ['postgresql', `const url = "postgresql://postgres:${PW}@${SUPA_HOST}:5432/postgres";`],
+    [
+      'Supabase pooler',
+      `DATABASE_URL="postgres://postgres.faketestref000000:${PW}@${POOLER}:6543/postgres?pgbouncer=true"`,
+    ],
+    ['mysql', `const db = mysql.createPool('mysql://app:${PW}@db.prod.fake-test.com:3306/app');`],
+    ['mongodb+srv', `MONGO_URI=mongodb+srv://app:${PW}@cluster0.fake-test.mongodb.net/app`],
+    ['mongodb', `uri = "mongodb://app:${PW}@mongo1.fake-test.com:27017,mongo2.fake-test.com/app"`],
+    ['percent-encoded password', `DATABASE_URL=postgres://u:p%40ss-FAKE-TEST-0000@${SUPA_HOST}/db`],
+  ])('detects a %s URL with a password', (_name, line) => {
+    const f = one('server/db.ts', line);
+    expect(f.severity).toBeUndefined(); // critical, the rule severity
+    expect(f.line).toBe(1);
+  });
+
+  it('records the scheme, host and a masked password', () => {
+    const f = one('.env', `DATABASE_URL=postgres://postgres:${PW}@${SUPA_HOST}:5432/postgres`);
+    expect(f.details).toMatchObject({
+      scheme: 'postgres',
+      host: SUPA_HOST,
+      runsIn: 'server',
+      supabase: 'true',
+    });
+    expect(f.details?.masked).not.toContain(PW);
+  });
+
+  it('marks browser code and public env vars', () => {
+    expect(
+      one('src/lib/db.ts', `const u = "postgres://u:${PW}@${SUPA_HOST}/db";`).details?.runsIn,
+    ).toBe('browser');
+    expect(
+      one('.env', `VITE_DATABASE_URL=postgres://u:${PW}@${SUPA_HOST}/db`).details?.runsIn,
+    ).toBe('public-env');
+  });
+
+  it('reads gitignored .env files only for public-prefixed variables', () => {
+    const res = runRule(
+      secret003,
+      {},
+      {
+        '.env': `VITE_DATABASE_URL=postgres://u:${PW}@${SUPA_HOST}/db\nDATABASE_URL=postgres://u:${PW}@${SUPA_HOST}/db`,
+      },
+    ).findings;
+    expect(res.map((f) => [f.line, f.details?.runsIn, f.details?.gitignored])).toEqual([
+      [1, 'public-env', 'true'],
+    ]);
+  });
+});
+
+describe('SECRET-003 severity', () => {
+  it.each([
+    ['localhost', 'localhost:5432'],
+    ['127.0.0.1', '127.0.0.1'],
+    ['docker-compose service', 'db:5432'],
+    ['host.docker.internal', 'host.docker.internal'],
+    ['*.local', 'pg.local'],
+  ])('is low for %s', (_name, host) => {
+    expect(
+      one('docker-compose.yml', `DATABASE_URL: postgres://postgres:${PW}@${host}/app`).severity,
+    ).toBe('low');
+  });
+
+  it.each(['test/db.test.ts', 'fixtures/db.ts', 'docs/SETUP.md', 'README.md'])(
+    'is medium in tests and docs: %s',
+    (path) => {
+      expect(one(path, `postgres://u:${PW}@${SUPA_HOST}/db`).severity).toBe('medium');
+    },
+  );
+
+  it('stays low (not medium) for a local host in tests', () => {
+    expect(one('test/db.test.ts', `postgres://u:${PW}@localhost/db`).severity).toBe('low');
+  });
+});
+
+describe('SECRET-003 negatives', () => {
+  it.each([
+    ['[YOUR-PASSWORD]', `postgresql://postgres:[YOUR-PASSWORD]@${SUPA_HOST}:5432/postgres`],
+    ['<password>', `postgres://postgres:<password>@${SUPA_HOST}/postgres`],
+    ['{password}', `f"postgresql://{user}:{password}@{host}/db"`],
+    ['${DB_PASSWORD}', `postgres://\${DB_USER}:\${DB_PASSWORD}@\${DB_HOST}:5432/app`],
+    ['$PGPASSWORD', `psql postgres://app:$PGPASSWORD@${SUPA_HOST}/db`],
+    ['%s', `"postgres://%s:%s@%s/%s" % (user, pw, host, db)`],
+    ['the word password', `postgres://user:password@${SUPA_HOST}/db`],
+    ['your-password', `mysql://root:your-password@${SUPA_HOST}/db`],
+    ['asterisks', `postgres://postgres:********@${SUPA_HOST}/db`],
+    ['placeholder host', `postgres://postgres:${PW}@host:5432/db`],
+    ['example.com host', `postgres://postgres:${PW}@db.example.com/db`],
+    [
+      'project ref placeholder host',
+      `postgres://postgres:${PW}@db.[YOUR-PROJECT-REF].supabase.co/db`,
+    ],
+    ['no password', `postgres://postgres@${SUPA_HOST}:5432/db`],
+    ['no credentials', `postgres://${SUPA_HOST}:5432/db`],
+    ['host:port/path that only looks like user:password', `postgres://localhost:5432/db@v2`],
+    ['env reference', 'const url = process.env.DATABASE_URL;'],
+    ['a parser regex', 'const re = /postgres:\\/\\/(.*):(.*)@(.*)\\/(.*)/;'],
+    ['another scheme', `redis://default:${PW}@${SUPA_HOST}:6379`],
+  ])('ignores %s', (_name, line) => {
+    expect(findings({ 'server/db.ts': line })).toEqual([]);
+  });
+
+  it('ignores lockfiles', () => {
+    expect(findings({ 'package-lock.json': `"x": "postgres://u:${PW}@${SUPA_HOST}/db"` })).toEqual(
+      [],
+    );
+  });
+
+  it('ignores a server file or .env that git does not track (it is where it should be)', () => {
+    const url = `DATABASE_URL=postgres://u:${PW}@${SUPA_HOST}/db`;
+    expect(
+      findings({ '.env': url, 'server/db.ts': url }, { '.env': false, 'server/db.ts': false }),
+    ).toEqual([]);
+  });
+
+  it('still reports untracked browser code and public variables (they ship in the website)', () => {
+    const res = findings(
+      {
+        '.env': `VITE_DATABASE_URL=postgres://u:${PW}@${SUPA_HOST}/db`,
+        'src/db.ts': `const u = "postgres://u:${PW}@${SUPA_HOST}/db";`,
+      },
+      { '.env': false, 'src/db.ts': false },
+    );
+    expect(res.map((f) => f.details?.runsIn).sort()).toEqual(['browser', 'public-env']);
+  });
+
+  it('reports versioned files', () => {
+    const url = `DATABASE_URL=postgres://u:${PW}@${SUPA_HOST}/db`;
+    expect(findings({ '.env': url }, { '.env': true })[0]?.details?.git).toBe('tracked');
+  });
+});
+
+describe('SECRET-003 never shows the password', () => {
+  const files = {
+    '.env': `DATABASE_URL=postgres://postgres:${PW}@${SUPA_HOST}:5432/postgres # pw ${PW}`,
+    'src/db.ts': `const u = "mysql://root:${PW}@db.prod.fake-test.com/app";`,
+    'docker-compose.yml': 'DATABASE_URL: postgres://postgres:pw1@localhost/app',
+  };
+  const res = findings(files);
+
+  it('masks it in evidence and details, also when repeated on the line', () => {
+    expect(res).toHaveLength(3);
+    for (const f of res) {
+      expect(f.evidence).not.toContain(PW);
+      expect(JSON.stringify(f.details)).not.toContain(PW);
+    }
+    expect(res.find((f) => f.file === 'docker-compose.yml')?.evidence).not.toContain(':pw1@');
+  });
+
+  it.each(['en', 'es'] as const)('keeps it out of every text (%s)', (lang) => {
+    const t = secret003.text[lang];
+    const text = [
+      typeof t.explain === 'function' ? t.explain(res) : t.explain,
+      t.fix(res),
+      t.fixPrompt(res),
+    ].join('\n');
+    expect(text).not.toContain(PW);
+  });
+});
+
+describe('SECRET-003 texts', () => {
+  it.each(['en', 'es'] as const)(
+    'the fix starts by resetting the password in Supabase (%s)',
+    (lang) => {
+      const fs = findings({ 'server/db.ts': `postgres://u:${PW}@${SUPA_HOST}/db` });
+      const fix = secret003.text[lang].fix(fs);
+      expect(fix).toMatch(/^1\. (Reset|Resetea)/);
+      expect(fix).toContain('Project Settings → Database → Reset database password');
+      expect(secret003.text[lang].fixPrompt(fs)).toContain('Reset database password');
+    },
+  );
+
+  it('explains browser, public variables and local hosts', () => {
+    const fs = findings({
+      'src/db.ts': `const u = "postgres://u:${PW}@${SUPA_HOST}/db";`,
+      '.env': `VITE_DATABASE_URL=postgres://u:${PW}@${SUPA_HOST}/db`,
+      'docker-compose.yml': `DATABASE_URL: postgres://u:${PW}@db/app`,
+    });
+    const explain = secret003.text.en.explain;
+    const text = typeof explain === 'function' ? explain(fs) : explain;
+    expect(text).toContain('src/db.ts: this code runs in the browser');
+    expect(text).toContain('.env: the URL is in a variable with a public prefix');
+    expect(text).toContain('docker-compose.yml: it points to your own machine');
+    expect(secret003.text.en.fix(fs)).toContain('never connect to the database from the browser');
+  });
+
+  it('only asks to reset the password conditionally when every URL is local', () => {
+    const fs = findings({ 'docker-compose.yml': `DATABASE_URL: postgres://u:${PW}@db/app` });
+    expect(secret003.text.en.fix(fs)).toMatch(
+      /^1\. If this password is also used for a real database/,
+    );
+  });
+});
+
+describe('SECRET-003 on the fixtures', () => {
+  it('finds nothing in the clean and vulnerable fixtures', async () => {
+    for (const dir of [
+      'test/fixtures/clean-vite-supabase',
+      'test/fixtures/vulnerable-vite-supabase',
+    ]) {
+      expect((await scan(dir, [secret003])).findings).toEqual([]);
+    }
+  });
+});

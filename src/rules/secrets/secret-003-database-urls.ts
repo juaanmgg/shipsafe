@@ -1,0 +1,269 @@
+import { maskLine, maskSecret } from '../../mask.js';
+import type { Finding, Lang, Rule, SourceFile } from '../../types.js';
+import { isBrowserFile, PUBLIC_ENV_PREFIX } from '../shared/client-files.js';
+import { gitDetail, isEnvFile, withEnvGitNote } from '../shared/env-files.js';
+import { isLocalHost } from '../shared/local-hosts.js';
+import { at, bullets, detail as d } from '../shared/prompt.js';
+import { isTestOrDoc, PLACEHOLDER, withExampleNote } from '../shared/test-or-doc.js';
+
+const ID = 'SECRET-003';
+
+/**
+ * scheme://user:password@host. The password cannot contain "/" or "@" (in a URL they must be
+ * percent-encoded), which keeps "postgres://host:5432/db" from looking like user:password.
+ */
+const DB_URL =
+  /\b(postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?):\/\/([^\s:/@'"`<>]+):([^\s/@'"`]+)@([^\s:/?#'"`,;)\\]+)/gi;
+
+const LOCKFILE =
+  /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lock)$/;
+
+/** [YOUR-PASSWORD], <password>, {password}, ${DB_PASSWORD}, $PGPASSWORD, %s, ****, "password"... */
+function isPlaceholderPassword(pw: string): boolean {
+  return (
+    PLACEHOLDER.test(pw) ||
+    /^[[{<$%]/.test(pw) ||
+    /[\]}>]$/.test(pw) ||
+    /^(?:password|passwd|pass|pwd|pw|secret|db_?password)$/i.test(pw)
+  );
+}
+
+/** A real host name; not "host", "<host>", "${HOST}", "your-project.supabase.co"... */
+function isPlaceholderHost(host: string): boolean {
+  return (
+    !/^[A-Za-z0-9._-]+$/.test(host) ||
+    PLACEHOLDER.test(host) ||
+    /^(?:host|hostname|server|domain|db_?host)$/i.test(host) ||
+    /(?:^|\.)example\.(?:com|org|net)$/i.test(host) ||
+    /(?:^|\.)(?:project[-_]?ref|ref)\.supabase\.(?:co|com)$/i.test(host)
+  );
+}
+
+/** VITE_DATABASE_URL=..., NEXT_PUBLIC_DB_URL: ... */
+const PUBLIC_ASSIGNMENT = new RegExp(String.raw`${PUBLIC_ENV_PREFIX}[A-Z0-9_]*['"]?\s*[=:]`);
+
+/** HTML pages are served to the browser; Supabase email templates (supabase/templates/) are not. */
+const isHtmlPage = (path: string) =>
+  /\.html?$/i.test(path) && !/(?:^|\/)supabase\//.test(path) && !isTestOrDoc(path);
+
+type Place = 'browser' | 'public-env' | 'server';
+
+/** Masks the password where it appears in the URL, and anywhere else on the line. */
+function maskPassword(line: string, pw: string, index: number): string {
+  const masked = maskSecret(pw);
+  let out = line.slice(0, index) + masked + line.slice(index + pw.length);
+  if (pw.length >= 4) out = out.split(pw).join(masked);
+  return maskLine(out, []);
+}
+
+function check(file: SourceFile, place: Place): Finding[] {
+  const findings: Finding[] = [];
+  const example = isTestOrDoc(file.path);
+  file.lines.forEach((line, i) => {
+    if (line.length > 2000) return; // minified bundles
+    const linePlace: Place =
+      place !== 'browser' && PUBLIC_ASSIGNMENT.test(line) ? 'public-env' : place;
+    for (const m of line.matchAll(DB_URL)) {
+      const [, scheme, , pw, host] = m as unknown as [string, string, string, string, string];
+      if (isPlaceholderPassword(pw) || isPlaceholderHost(host)) continue;
+      const local = isLocalHost(host);
+      const pwIndex = (m.index ?? 0) + m[0].length - host.length - 1 - pw.length;
+      findings.push({
+        ruleId: ID,
+        file: file.path,
+        line: i + 1,
+        column: (m.index ?? 0) + 1,
+        ...(local ? { severity: 'low' as const } : example && { severity: 'medium' as const }),
+        evidence: maskPassword(line, pw, pwIndex),
+        details: {
+          scheme: scheme.toLowerCase(),
+          host,
+          masked: maskSecret(pw),
+          runsIn: linePlace,
+          ...(local && { local: 'true' }),
+          ...(/\.supabase\.(?:co|com)$/i.test(host) && { supabase: 'true' }),
+          ...gitDetail(file),
+        },
+      });
+    }
+  });
+  return findings;
+}
+
+function placeOf(file: SourceFile, allFiles: SourceFile[]): Place {
+  return isBrowserFile(file, allFiles) || isHtmlPage(file.path) ? 'browser' : 'server';
+}
+
+/**
+ * Files in the repository, plus browser code even if git does not track it (it is published with
+ * the website). A .env that only exists on this computer is where the URL should be.
+ */
+function checkFiles(files: SourceFile[], allFiles: SourceFile[]): Finding[] {
+  return files.flatMap((f) => {
+    const place = placeOf(f, allFiles);
+    const findings = check(f, place);
+    return f.tracked === false ? findings.filter((x) => d(x, 'runsIn') !== 'server') : findings;
+  });
+}
+
+/** Gitignored .env files: only URLs in public-prefixed variables, which the build publishes. */
+function checkIgnoredEnv(file: SourceFile): Finding[] {
+  return check({ ...file, tracked: undefined }, 'server')
+    .filter((f) => d(f, 'runsIn') === 'public-env')
+    .map((f) => ({ ...f, details: { ...f.details, gitignored: 'true' } }));
+}
+
+// ------------------------------------------------------------------ texts
+
+const split = (fs: Finding[]) => ({
+  browser: fs.filter((f) => d(f, 'runsIn') === 'browser'),
+  publicEnv: fs.filter((f) => d(f, 'runsIn') === 'public-env'),
+  server: fs.filter((f) => d(f, 'runsIn') === 'server'),
+});
+const where = (fs: Finding[]) => [...new Set(fs.map((f) => f.file))].join(', ');
+const numbered = (steps: string[]) => steps.map((s, i) => `${i + 1}. ${s}`).join(' ');
+const isLocal = (f: Finding) => d(f, 'local') === 'true';
+
+const T = {
+  en: {
+    explain:
+      'A database connection URL with its password (postgres://user:password@host) is written in ' +
+      'a file of your project. Whoever has it can connect straight to your database and read, ' +
+      'change or delete everything, skipping your app and its security rules: the database user ' +
+      'in these URLs (postgres in Supabase) ignores Row Level Security. Deleting the line is not ' +
+      'enough, because it stays in the git history.',
+    browser: 'this code runs in the browser, so the password is sent to every visitor.',
+    publicEnv:
+      'the URL is in a variable with a public prefix (VITE_, NEXT_PUBLIC_, REACT_APP_...), which ' +
+      'the build copies into the published website.',
+    local:
+      'it points to your own machine (localhost or a local container), so the risk is low as long ' +
+      'as this password is never used for a real database.',
+    reset:
+      'Reset the database password now: in Supabase, Project Settings → Database → Reset database ' +
+      'password; with another provider, in its dashboard. Then update it wherever the app uses it.',
+    resetLocal:
+      'If this password is also used for a real database, reset it (in Supabase: Project ' +
+      'Settings → Database → Reset database password).',
+    server: (files: string) =>
+      `In ${files}, delete the URL and read it from an environment variable (for example ` +
+      'DATABASE_URL, with no VITE_/NEXT_PUBLIC_ prefix), stored in a .env file listed in ' +
+      '.gitignore and in your hosting settings. If a .env file with it is in git, remove it from ' +
+      'the repository with git rm --cached.',
+    browserFix: (files: string) =>
+      `In ${files}, never connect to the database from the browser: use the Supabase client with ` +
+      'the anon/publishable key and Row Level Security, or move the query to a backend (a ' +
+      'Supabase Edge Function or an API route) that reads DATABASE_URL from the server ' +
+      'environment. Remove any public-prefixed variable with the URL from .env and your hosting ' +
+      'settings, and publish the website again.',
+  },
+  es: {
+    explain:
+      'Hay una URL de conexión a la base de datos con su contraseña (postgres://usuario:contraseña@host) ' +
+      'escrita en un fichero de tu proyecto. Quien la tenga puede conectarse directamente a tu ' +
+      'base de datos y leer, cambiar o borrar todo, saltándose tu app y sus reglas de seguridad: ' +
+      'el usuario de estas URLs (postgres en Supabase) ignora Row Level Security. Borrar la línea ' +
+      'no basta, porque sigue en el historial de git.',
+    browser:
+      'este código se ejecuta en el navegador, así que la contraseña se envía a cada visitante.',
+    publicEnv:
+      'la URL está en una variable con prefijo público (VITE_, NEXT_PUBLIC_, REACT_APP_...), que el ' +
+      'build copia en la web publicada.',
+    local:
+      'apunta a tu propia máquina (localhost o un contenedor local), así que el riesgo es bajo ' +
+      'siempre que esta contraseña no se use nunca en una base de datos real.',
+    reset:
+      'Resetea ahora la contraseña de la base de datos: en Supabase, Project Settings → Database → ' +
+      'Reset database password; con otro proveedor, en su panel. Después actualízala donde la use la app.',
+    resetLocal:
+      'Si esta contraseña también se usa en una base de datos real, resetéala (en Supabase: ' +
+      'Project Settings → Database → Reset database password).',
+    server: (files: string) =>
+      `En ${files}, borra la URL y léela de una variable de entorno (por ejemplo DATABASE_URL, ` +
+      'sin prefijo VITE_/NEXT_PUBLIC_), guardada en un fichero .env que esté en .gitignore y en ' +
+      'la configuración de tu hosting. Si un fichero .env con ella está en git, quítalo del ' +
+      'repositorio con git rm --cached.',
+    browserFix: (files: string) =>
+      `En ${files}, no te conectes nunca a la base de datos desde el navegador: usa el cliente de ` +
+      'Supabase con la clave anon/publishable y Row Level Security, o mueve la consulta a un ' +
+      'backend (una Supabase Edge Function o una ruta de API) que lea DATABASE_URL del entorno del ' +
+      'servidor. Borra cualquier variable con prefijo público que tenga la URL de tu .env y de tu ' +
+      'hosting, y vuelve a publicar la web.',
+  },
+};
+
+function explain(fs: Finding[], lang: Lang): string {
+  const t = T[lang];
+  const { browser, publicEnv } = split(fs);
+  const parts = [t.explain];
+  if (browser.length > 0) parts.push(`${where(browser)}: ${t.browser}`);
+  if (publicEnv.length > 0) parts.push(`${where(publicEnv)}: ${t.publicEnv}`);
+  const local = fs.filter(isLocal);
+  if (local.length > 0) parts.push(`${where(local)}: ${t.local}`);
+  return withEnvGitNote(withExampleNote(parts.join('\n'), fs, lang), fs, lang, 'secret');
+}
+
+function fix(fs: Finding[], lang: Lang): string {
+  const t = T[lang];
+  const { browser, publicEnv, server } = split(fs);
+  const steps = [fs.every(isLocal) ? t.resetLocal : t.reset];
+  if (browser.length + publicEnv.length > 0)
+    steps.push(t.browserFix(where([...browser, ...publicEnv])));
+  if (server.length > 0) steps.push(t.server(where(server)));
+  return numbered(steps);
+}
+
+function fixPrompt(fs: Finding[], lang: Lang): string {
+  const t = T[lang];
+  const { browser, publicEnv, server } = split(fs);
+  const list = bullets(
+    fs.map((f) =>
+      lang === 'en'
+        ? `${at(f)}: ${d(f, 'scheme')} URL to ${d(f, 'host')} (password starts with ${d(f, 'masked')})`
+        : `${at(f)}: URL ${d(f, 'scheme')} a ${d(f, 'host')} (la contraseña empieza por ${d(f, 'masked')})`,
+    ),
+  );
+  const steps = [];
+  if (browser.length + publicEnv.length > 0)
+    steps.push(t.browserFix(where([...browser, ...publicEnv])));
+  if (server.length > 0) steps.push(t.server(where(server)));
+  const reset = fs.every(isLocal) ? t.resetLocal : t.reset;
+  return lang === 'en'
+    ? `My project has database connection URLs with the password written in them:\n${list}\n` +
+        `Before changing any code, remind me to do this: ${reset}\n` +
+        `Then fix the code:\n${numbered(steps)}\n` +
+        'If the app needs the database at runtime, read DATABASE_URL from the environment and stop ' +
+        'with a clear error if it is missing. Do not write any real or made-up password in the code.'
+    : `Mi proyecto tiene URLs de conexión a la base de datos con la contraseña escrita:\n${list}\n` +
+        `Antes de tocar el código, recuérdame que haga esto: ${reset}\n` +
+        `Después arregla el código:\n${numbered(steps)}\n` +
+        'Si la app necesita la base de datos al ejecutarse, lee DATABASE_URL del entorno y para con ' +
+        'un error claro si falta. No escribas en el código ninguna contraseña, ni real ni inventada.';
+}
+
+export const secret003: Rule = {
+  id: ID,
+  severity: 'critical', // tests and docs: medium; localhost and local containers: low
+  category: 'secrets',
+  appliesTo: (file) => !LOCKFILE.test(file.path),
+  check: ({ files, allFiles, ignoredEnvFiles = [] }) => ({
+    findings: [
+      ...checkFiles(files, allFiles),
+      ...ignoredEnvFiles.filter((f) => isEnvFile(f.path)).flatMap(checkIgnoredEnv),
+    ],
+  }),
+  text: {
+    en: {
+      title: 'Database password written in a connection URL',
+      explain: (fs) => explain(fs, 'en'),
+      fix: (fs) => fix(fs, 'en'),
+      fixPrompt: (fs) => fixPrompt(fs, 'en'),
+    },
+    es: {
+      title: 'Contraseña de la base de datos escrita en una URL de conexión',
+      explain: (fs) => explain(fs, 'es'),
+      fix: (fs) => fix(fs, 'es'),
+      fixPrompt: (fs) => fixPrompt(fs, 'es'),
+    },
+  },
+};

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { maskLine, maskSecret } from '../../mask.js';
 import type { Finding, Rule, Severity, SourceFile } from '../../types.js';
 import { isNodeScript } from '../shared/client-files.js';
+import { isLocalHost } from '../shared/local-hosts.js';
 import { at, bullets, detail as d } from '../shared/prompt.js';
 import { gitDetail, withEnvGitNote } from '../shared/env-files.js';
 import { isTestOrDoc, PLACEHOLDER, withExampleNote } from '../shared/test-or-doc.js';
@@ -255,17 +256,6 @@ const URL_HOST = /\b[a-z][a-z0-9+.-]*:\/\/(?:[^@/\s'"`]*@)?(\[[^\]]+\]|[^:/\s'"`
 const HOST_SETTING = /^\s*(?:export\s+)?[A-Z0-9_]*HOST\s*[=:]\s*['"]?([^\s'"#]+)/i;
 /** Reserved example domains (RFC 2606) show up in test data and docs links, not in real config. */
 const EXAMPLE_HOST = /(?:^|\.)example\.(?:com|org|net)$/i;
-
-function isLocalHost(host: string): boolean {
-  const h = host.toLowerCase().replace(/^\[|\]$/g, '');
-  return (
-    /^(?:localhost|0\.0\.0\.0|::1|host\.docker\.internal)$/.test(h) ||
-    /^127\./.test(h) ||
-    /\.(?:local|test|localhost)$/.test(h) ||
-    // A single-label name such as "db" or "postgres" is a container on the same machine.
-    /^[a-z0-9_-]+$/.test(h)
-  );
-}
 
 /**
  * The file only talks to the developer's own machine: it names at least one host, and every host
