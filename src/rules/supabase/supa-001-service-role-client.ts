@@ -75,8 +75,11 @@ function inLineComment(line: string, index: number): boolean {
   return before.includes('//') || /^\s*(?:\*|\/\*|#)/.test(line);
 }
 
-/** Where the key ends up, which decides the explanation and the fix. */
-type Place = 'browser' | 'public-env' | 'server' | 'script';
+/**
+ * Where the key ends up, which decides the explanation and the fix. "local-env" is a .env file
+ * that git does not track, without a public prefix: the right place for the key.
+ */
+type Place = 'browser' | 'public-env' | 'server' | 'script' | 'local-env';
 
 /** service_role JWTs and sb_secret_ keys written in a line, with their position. */
 function keysIn(line: string): { key: string; index: number }[] {
@@ -98,16 +101,24 @@ function keysIn(line: string): { key: string; index: number }[] {
 function check(file: SourceFile, place: Place): Finding[] {
   const findings: Finding[] = [];
   const example = isTestOrDoc(file.path);
+  // A .env file that only exists on this computer (git knows it and does not track it).
+  const localEnv = isEnvFile(file.path) && file.tracked === false;
   file.lines.forEach((line, i) => {
     const base = { ruleId: ID, file: file.path, line: i + 1 };
     const keyPlace: Place =
-      place !== 'browser' && PUBLIC_ASSIGNMENT.test(line) ? 'public-env' : place;
+      place !== 'browser' && PUBLIC_ASSIGNMENT.test(line)
+        ? 'public-env'
+        : place === 'server' && localEnv
+          ? 'local-env'
+          : place;
 
     for (const { key, index } of keysIn(line)) {
       findings.push({
         ...base,
         column: index + 1,
-        ...(example && { severity: 'medium' as const }),
+        ...(keyPlace === 'local-env'
+          ? { severity: 'low' as const }
+          : example && { severity: 'medium' as const }),
         evidence: maskLine(line, [key]),
         details: {
           kind: 'hardcoded',
@@ -155,7 +166,10 @@ const split = (fs: Finding[]) => ({
   browser: fs.filter((f) => d(f, 'runsIn') === 'browser'),
   publicEnv: fs.filter((f) => d(f, 'runsIn') === 'public-env'),
   server: fs.filter((f) => ['server', 'script'].includes(d(f, 'runsIn'))),
+  localEnv: fs.filter((f) => d(f, 'runsIn') === 'local-env'),
 });
+/** The git note would repeat what the local-env text already says. */
+const notLocal = (fs: Finding[]) => fs.filter((f) => d(f, 'runsIn') !== 'local-env');
 const where = (fs: Finding[]) => [...new Set(fs.map((f) => f.file))].join(', ');
 const numbered = (steps: string[]) => steps.map((s, i) => `${i + 1}. ${s}`).join(' ');
 /** How to keep the key out of the code, depending on the kind of server file. */
@@ -164,10 +178,6 @@ function serverHow(fs: Finding[], lang: 'en' | 'es'): string {
   const edge = files.some((p) => /(?:^|\/)supabase\/functions\//.test(p));
   const sql = files.some((p) => p.endsWith('.sql'));
   const env = files.some(isEnvFile);
-  // .env files that only exist locally just need .gitignore; versioned ones must leave git too.
-  const envOnlyLocal = fs
-    .filter((f) => isEnvFile(f.file))
-    .every((f) => d(f, 'git') === 'untracked');
   const other = files.some(
     (p) => !/(?:^|\/)supabase\/functions\//.test(p) && !p.endsWith('.sql') && !isEnvFile(p),
   );
@@ -178,9 +188,7 @@ function serverHow(fs: Finding[], lang: 'en' | 'es'): string {
     sql &&
       'for SQL (for example cron jobs that call your functions), Supabase Vault, read from vault.decrypted_secrets',
     env &&
-      (envOnlyLocal
-        ? 'for .env files, keep the file out of git: add it to .gitignore before your next commit'
-        : 'for .env files, keep the file out of git: add it to .gitignore and remove it from the repository with git rm --cached'),
+      'for .env files, keep the file out of git: add it to .gitignore and remove it from the repository with git rm --cached',
   ];
   const es = [
     edge &&
@@ -189,9 +197,7 @@ function serverHow(fs: Finding[], lang: 'en' | 'es'): string {
     sql &&
       'en SQL (por ejemplo tareas cron que llaman a tus funciones), Supabase Vault, leyendo de vault.decrypted_secrets',
     env &&
-      (envOnlyLocal
-        ? 'en los ficheros .env, deja el fichero fuera de git: añádelo a .gitignore antes de tu próximo commit'
-        : 'en los ficheros .env, saca el fichero de git: añádelo a .gitignore y quítalo del repositorio con git rm --cached'),
+      'en los ficheros .env, saca el fichero de git: añádelo a .gitignore y quítalo del repositorio con git rm --cached',
   ];
   return (lang === 'en' ? en : es).filter(Boolean).join('; ');
 }
@@ -209,6 +215,9 @@ const EXPLAIN_PUBLIC_ENV_EN =
   'the key is saved in a variable with a public prefix (VITE_, NEXT_PUBLIC_, REACT_APP_...). The ' +
   'build copies those variables into the published website as soon as browser code uses them, so ' +
   'it ends up in the website where any visitor can take it.';
+const EXPLAIN_LOCAL_ENV_EN =
+  'the key is where it should be: a .env file that only exists on your computer and is not in ' +
+  'git. Make sure it is never committed: add the file to .gitignore.';
 const EXPLAIN_SERVER_EN =
   'this code does not run in the browser, but the key is written in the file: anyone who can see ' +
   'the repository (a public GitHub repo, a collaborator, a copy of the project) can copy it and ' +
@@ -216,11 +225,13 @@ const EXPLAIN_SERVER_EN =
   'the key stays in the git history.';
 
 function explainEn(fs: Finding[]): string {
-  const { browser, publicEnv, server } = split(fs);
+  const { browser, publicEnv, server, localEnv } = split(fs);
   const parts = [EXPLAIN_KEY_EN + (browser.length > 0 ? EXPLAIN_BROWSER_EN : '')];
   if (publicEnv.length > 0) parts.push(`${where(publicEnv)}: ${EXPLAIN_PUBLIC_ENV_EN}`);
   if (server.length > 0) parts.push(`${where(server)}: ${EXPLAIN_SERVER_EN}`);
-  return withEnvGitNote(withExampleNote(parts.join('\n').trim(), fs, 'en'), fs, 'en', 'key');
+  if (localEnv.length > 0) parts.push(`${where(localEnv)}: ${EXPLAIN_LOCAL_ENV_EN}`);
+  const text = withExampleNote(parts.join('\n').trim(), fs, 'en');
+  return withEnvGitNote(text, notLocal(fs), 'en', 'key');
 }
 
 const ROTATE_EN =
@@ -229,8 +240,9 @@ const ROTATE_EN =
   'keys or rotate the JWT secret).';
 
 function fixEn(fs: Finding[]): string {
-  const { browser, publicEnv, server } = split(fs);
-  const steps = [ROTATE_EN];
+  const { browser, publicEnv, server, localEnv } = split(fs);
+  // A key that never left this computer does not need rotating.
+  const steps = localEnv.length === fs.length ? [] : [ROTATE_EN];
   const onlyBrowser = publicEnv.length === 0 && server.length === 0;
   if (browser.length > 0) {
     steps.push(
@@ -255,11 +267,26 @@ function fixEn(fs: Finding[]): string {
         `variable without a public prefix: ${serverHow(server, 'en')}.`,
     );
   }
+  if (localEnv.length > 0) {
+    steps.push(
+      `Keep the key in ${where(localEnv)}, but add the file to .gitignore so it is never ` +
+        'committed. Never give the variable a VITE_, NEXT_PUBLIC_ or REACT_APP_ prefix.',
+    );
+  }
   return numbered(steps);
 }
 
 function fixPromptEn(fs: Finding[]): string {
-  const { browser, publicEnv, server } = split(fs);
+  const { browser, publicEnv, server, localEnv } = split(fs);
+  if (localEnv.length === fs.length) {
+    return (
+      `My Supabase service_role key is in a .env file that is not in git yet:\n` +
+      bullets(localEnv.map((f) => `${at(f)} (it starts with ${d(f, 'masked')})`)) +
+      `\nThat is the right place for it. Add the file to .gitignore so it is never committed, ` +
+      `and check that no variable with this key has a VITE_, NEXT_PUBLIC_, REACT_APP_ or ` +
+      `EXPO_PUBLIC_ prefix. Do not write the key anywhere else.`
+    );
+  }
   const why =
     browser.length + publicEnv.length > 0
       ? 'It has been (or can be) shipped to the browser, so removing it from the code is not enough.'
@@ -317,6 +344,13 @@ function fixPromptEn(fs: Finding[]): string {
         `to .env.example. Tell me how to set the secret without writing its value.`,
     );
   }
+  if (localEnv.length > 0) {
+    parts.push(
+      `These .env files are not in git and are the right place for the key; just add them to ` +
+        `.gitignore so they are never committed:\n` +
+        bullets(localEnv.map(at)),
+    );
+  }
   parts.push('Do not write any real or made-up key values in the code.');
   return parts.join('\n');
 }
@@ -334,6 +368,9 @@ const EXPLAIN_PUBLIC_ENV_ES =
   'la clave está guardada en una variable con prefijo público (VITE_, NEXT_PUBLIC_, REACT_APP_...). ' +
   'El build copia esas variables en la web publicada en cuanto el código del navegador las usa, así ' +
   'que acaba en la web, donde cualquier visitante puede cogerla.';
+const EXPLAIN_LOCAL_ENV_ES =
+  'la clave está donde debe estar: un fichero .env que solo existe en tu ordenador y no está en ' +
+  'git. Asegúrate de que nunca se suba: añade el fichero a .gitignore.';
 const EXPLAIN_SERVER_ES =
   'este código no se ejecuta en el navegador, pero la clave está escrita en el fichero: cualquiera ' +
   'que pueda ver el repositorio (un repo público de GitHub, otra persona del equipo, una copia del ' +
@@ -341,11 +378,13 @@ const EXPLAIN_SERVER_ES =
   'línea no basta, porque la clave sigue en el historial de git.';
 
 function explainEs(fs: Finding[]): string {
-  const { browser, publicEnv, server } = split(fs);
+  const { browser, publicEnv, server, localEnv } = split(fs);
   const parts = [EXPLAIN_KEY_ES + (browser.length > 0 ? EXPLAIN_BROWSER_ES : '')];
   if (publicEnv.length > 0) parts.push(`${where(publicEnv)}: ${EXPLAIN_PUBLIC_ENV_ES}`);
   if (server.length > 0) parts.push(`${where(server)}: ${EXPLAIN_SERVER_ES}`);
-  return withEnvGitNote(withExampleNote(parts.join('\n').trim(), fs, 'es'), fs, 'es', 'key');
+  if (localEnv.length > 0) parts.push(`${where(localEnv)}: ${EXPLAIN_LOCAL_ENV_ES}`);
+  const text = withExampleNote(parts.join('\n').trim(), fs, 'es');
+  return withEnvGitNote(text, notLocal(fs), 'es', 'key');
 }
 
 const ROTATE_ES =
@@ -354,8 +393,8 @@ const ROTATE_ES =
   'las claves legacy o rota el JWT secret).';
 
 function fixEs(fs: Finding[]): string {
-  const { browser, publicEnv, server } = split(fs);
-  const steps = [ROTATE_ES];
+  const { browser, publicEnv, server, localEnv } = split(fs);
+  const steps = localEnv.length === fs.length ? [] : [ROTATE_ES];
   const onlyBrowser = publicEnv.length === 0 && server.length === 0;
   if (browser.length > 0) {
     steps.push(
@@ -383,11 +422,26 @@ function fixEs(fs: Finding[]): string {
         `entorno sin prefijo público: ${serverHow(server, 'es')}.`,
     );
   }
+  if (localEnv.length > 0) {
+    steps.push(
+      `Deja la clave en ${where(localEnv)}, pero añade el fichero a .gitignore para que nunca ` +
+        'se suba. No le pongas nunca a la variable el prefijo VITE_, NEXT_PUBLIC_ ni REACT_APP_.',
+    );
+  }
   return numbered(steps);
 }
 
 function fixPromptEs(fs: Finding[]): string {
-  const { browser, publicEnv, server } = split(fs);
+  const { browser, publicEnv, server, localEnv } = split(fs);
+  if (localEnv.length === fs.length) {
+    return (
+      `Mi clave service_role de Supabase está en un fichero .env que todavía no está en git:\n` +
+      bullets(localEnv.map((f) => `${at(f)} (empieza por ${d(f, 'masked')})`)) +
+      `\nEse es el sitio correcto. Añade el fichero a .gitignore para que nunca se suba y ` +
+      `comprueba que ninguna variable con esta clave tiene el prefijo VITE_, NEXT_PUBLIC_, ` +
+      `REACT_APP_ ni EXPO_PUBLIC_. No escribas la clave en ningún otro sitio.`
+    );
+  }
   const why =
     browser.length + publicEnv.length > 0
       ? 'Se ha enviado (o se puede enviar) al navegador, así que quitarla del código no es suficiente.'
@@ -445,13 +499,20 @@ function fixPromptEs(fs: Finding[]): string {
         `a .env.example. Dime cómo configurar el secreto sin escribir su valor.`,
     );
   }
+  if (localEnv.length > 0) {
+    parts.push(
+      `Estos ficheros .env no están en git y son el sitio correcto para la clave; solo añádelos ` +
+        `a .gitignore para que nunca se suban:\n` +
+        bullets(localEnv.map(at)),
+    );
+  }
   parts.push('No escribas en el código ninguna clave, ni real ni inventada.');
   return parts.join('\n');
 }
 
 export const supa001: Rule = {
   id: ID,
-  severity: 'critical', // tests and docs: medium
+  severity: 'critical', // tests and docs: medium; untracked .env without a public prefix: low
   category: 'supabase',
   appliesTo: (file) => !LOCKFILE.test(file.path),
   check: ({ files, allFiles, ignoredEnvFiles = [] }) => ({
