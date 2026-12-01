@@ -8,10 +8,14 @@ import { hasBlockingFindings } from './score.js';
 import { buildReport } from './reporters/report.js';
 import { renderJson } from './reporters/json.js';
 import { renderPretty } from './reporters/pretty.js';
+import { renderSarif } from './reporters/sarif.js';
+
+export const FORMATS = ['pretty', 'json', 'sarif'] as const;
+export type Format = (typeof FORMATS)[number];
 
 export interface CliOptions {
   path: string;
-  json: boolean;
+  format: Format;
   lang: Lang;
 }
 
@@ -42,15 +46,23 @@ export function parseArgs(args: string[], io: Io = defaultIo): CliOptions {
     .description('Scan your own project folder for common security mistakes in AI-built apps.')
     .version(VERSION)
     .argument('[path]', 'project folder to scan', '.')
-    .option('--json', 'output results as JSON', false)
+    .addOption(
+      new Option('--format <format>', 'output format: text, JSON or SARIF 2.1.0 (for CI)')
+        .choices(FORMATS)
+        .default('pretty'),
+    )
+    .option('--json', 'output results as JSON (same as --format json)', false)
     .addOption(new Option('--lang <lang>', 'language for the report').choices(LANGS).default('en'))
     .exitOverride()
     .configureOutput({ writeOut: io.stdout, writeErr: io.stderr });
 
   program.parse(args, { from: 'user' });
-  const opts = program.opts<{ json: boolean; lang: Lang }>();
+  const opts = program.opts<{ json: boolean; format: Format; lang: Lang }>();
+  if (opts.json && opts.format !== 'pretty' && opts.format !== 'json') {
+    program.error(`error: --json cannot be combined with --format ${opts.format}`);
+  }
   const [path = '.'] = program.args;
-  return { path, json: opts.json, lang: opts.lang };
+  return { path, format: opts.json ? 'json' : opts.format, lang: opts.lang };
 }
 
 function validatePath(path: string): string {
@@ -80,9 +92,11 @@ export async function run(args: string[], io: Io = defaultIo): Promise<number> {
     const result = await scan(options.path);
     const report = buildReport(result, options.lang);
     io.stdout(
-      options.json
+      options.format === 'json'
         ? renderJson(report)
-        : `${renderPretty(report, { lang: options.lang, color: io.color ?? false, width: io.width })}\n`,
+        : options.format === 'sarif'
+          ? renderSarif(report, options.lang)
+          : `${renderPretty(report, { lang: options.lang, color: io.color ?? false, width: io.width })}\n`,
     );
     return hasBlockingFindings(result.findings) ? EXIT_FINDINGS : EXIT_OK;
   } catch (err) {

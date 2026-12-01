@@ -85,7 +85,14 @@ describe('vulnerable fixture', () => {
   it('never prints a full secret, in pretty or JSON, in any language', async () => {
     const secrets = fixtureSecrets();
     expect(secrets.length).toBe(3);
-    for (const args of [[], ['--json'], ['--lang', 'es'], ['--json', '--lang', 'es']]) {
+    for (const args of [
+      [],
+      ['--json'],
+      ['--lang', 'es'],
+      ['--json', '--lang', 'es'],
+      ['--format', 'sarif'],
+      ['--format', 'sarif', '--lang', 'es'],
+    ]) {
       const { out } = await cli([VULNERABLE, ...args]);
       for (const s of secrets) expect(out).not.toContain(s);
     }

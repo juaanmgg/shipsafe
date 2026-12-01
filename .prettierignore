@@ -4,3 +4,6 @@ node_modules/
 test/fixtures/
 package-lock.json
 CLAUDE.md
+
+# Official SARIF schema, kept byte for byte as downloaded.
+test/schemas/

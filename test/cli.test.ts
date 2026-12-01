@@ -11,15 +11,28 @@ function captureIo() {
 
 describe('parseArgs', () => {
   it('defaults to the current folder, pretty output and English', () => {
-    expect(parseArgs([], captureIo().io)).toEqual({ path: '.', json: false, lang: 'en' });
+    expect(parseArgs([], captureIo().io)).toEqual({ path: '.', format: 'pretty', lang: 'en' });
   });
 
   it('reads path, --json and --lang', () => {
     expect(parseArgs(['./app', '--json', '--lang', 'es'], captureIo().io)).toEqual({
       path: './app',
-      json: true,
+      format: 'json',
       lang: 'es',
     });
+  });
+
+  it.each(['pretty', 'json', 'sarif'])('reads --format %s', (format) => {
+    expect(parseArgs(['--format', format], captureIo().io).format).toBe(format);
+  });
+
+  it('accepts --json together with --format json, but not with another format', () => {
+    expect(parseArgs(['--json', '--format', 'json'], captureIo().io).format).toBe('json');
+    expect(() => parseArgs(['--json', '--format', 'sarif'], captureIo().io)).toThrow();
+  });
+
+  it('rejects unsupported formats', () => {
+    expect(() => parseArgs(['--format', 'xml'], captureIo().io)).toThrow();
   });
 
   it('rejects unsupported languages', () => {

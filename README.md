@@ -24,12 +24,16 @@ Or point it at a folder:
 npx vibescan path/to/my-app
 ```
 
-| Option            | What it does                                  |
-| ----------------- | --------------------------------------------- |
-| `--json`          | Print the results as JSON instead of text     |
-| `--lang <en\|es>` | Report language: English (default) or Spanish |
-| `--version`       | Show the version                              |
-| `--help`          | Show help                                     |
+| Option                           | What it does                                                                        |
+| -------------------------------- | ----------------------------------------------------------------------------------- |
+| `--format <pretty\|json\|sarif>` | Output format: text (default), JSON, or SARIF 2.1.0 for CI and GitHub code scanning |
+| `--json`                         | Same as `--format json`                                                             |
+| `--lang <en\|es>`                | Report language: English (default) or Spanish                                       |
+| `--version`                      | Show the version                                                                    |
+| `--help`                         | Show help                                                                           |
+
+SARIF maps critical and high findings to `error`, medium to `warning` and low to `note`, and puts
+each rule's fix in `help`. Secrets stay masked there too.
 
 **Exit codes:** `0` when there are no critical or high findings, `1` when there are (so you can
 use it in CI), `2` on errors such as a missing folder.
