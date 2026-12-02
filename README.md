@@ -122,20 +122,30 @@ findings in tests and docs, and low findings that only point to localhost).
 
 supasafe is meant to sit next to the tools you may already use, not to replace them:
 
-- **Lovable's built-in security scan** looks at your live Supabase project, so it can see things
-  supasafe cannot, such as RLS enabled from the dashboard. supasafe looks at the code instead:
-  keys and passwords in files, the admin key in the browser, and what your migrations do.
-- **AI security reviewers such as Codex Security** reason about your code with a model and can
-  find logic bugs that fixed rules never will.
+| Tool                             | What it is                                                                                                                                                                    | Especially useful for                                                                 |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| Lovable's built-in scan          | A security scan inside Lovable that looks at your live Supabase project                                                                                                       | What only the live database shows, such as RLS enabled from the Supabase dashboard    |
+| AI reviewers (Codex Security)    | Security reviews of your code done by an AI model                                                                                                                             | Logic bugs and issues that fixed rules cannot describe                                |
+| [ship-safe](https://shipsafe.sh) | A broad scanner for AI-written software (application code, AI agents, MCP servers, dependencies, CI/CD, secrets), with an optional AI layer, that also reads your git history | Wide coverage beyond Supabase, and secrets that only remain in old commits            |
+| supasafe                         | A focused, rule-based scanner for apps built with AI tools on Supabase                                                                                                        | Supabase-specific mistakes, explained in plain language with a prompt to fix each one |
 
 What supasafe adds:
 
-- **Local:** it runs on your machine; your code never leaves it.
-- **Free:** no account, no API key, no usage limits.
-- **Deterministic:** the same code always gives the same findings, so it works as a CI check.
-- **Covers what you commit:** it checks every file in your repository, not just the code your app
-  runs, and tells you when a `.env` with a secret is versioned in git. It does not read old
-  commits: a key you deleted from the code is still in your git history, so rotate it anyway.
+- **Depth on Supabase:** tables without Row Level Security in your migrations, the `service_role`
+  key anywhere it is written (including SQL cron jobs that call your Edge Functions), and a
+  comparison with `src/integrations/supabase/types.ts` that tells you which tables it could not
+  verify.
+- **Precision measured by hand on real apps:** findings are reviewed by hand on random samples
+  from real apps and published per rule with a confidence interval, together with the rules that
+  are not measured yet (see [Measured on real apps](#measured-on-real-apps)).
+- **A fix prompt for every finding:** a ready-to-paste prompt for Claude, Lovable or Cursor, with
+  the secret always masked.
+- **Local, free and deterministic:** it runs on your machine with no account or API key, and the
+  same code always gives the same findings, so it works as a CI check.
+
+supasafe checks every file in your repository, not just the code your app runs, and tells you when
+a `.env` with a secret is versioned in git. It does not read old commits: a key you deleted from
+the code is still in your git history, so rotate it anyway (or use a tool that scans the history).
 
 ## Privacy: your code never leaves your computer
 
