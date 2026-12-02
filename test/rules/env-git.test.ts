@@ -8,9 +8,12 @@ import type { Rule } from '../../src/types.js';
 import { runRule } from '../helpers/source.js';
 import { makeProject } from '../helpers/tmp-project.js';
 
+// A full-length (43-character) but clearly fake HS256 signature.
+const SIGNATURE = 'FAKE-TEST-SIGNATURE-' + '0'.repeat(23);
+
 function fakeJwt(role: string): string {
   const b = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
-  return `${b({ alg: 'HS256', typ: 'JWT' })}.${b({ iss: 'supabase', ref: 'fake-test', role })}.FAKE-TEST-SIGNATURE-0000`;
+  return `${b({ alg: 'HS256', typ: 'JWT' })}.${b({ iss: 'supabase', ref: 'fake-test', role })}.${SIGNATURE}`;
 }
 const SERVICE_JWT = fakeJwt('service_role');
 const OPENAI = 'sk-proj-FAKE-TEST-000000000000000000000000000000000000000000000000';

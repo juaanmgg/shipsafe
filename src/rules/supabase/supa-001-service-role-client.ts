@@ -8,7 +8,8 @@ import { isTestOrDoc, withExampleNote } from '../shared/test-or-doc.js';
 const ID = 'SUPA-001';
 const DASHBOARD = 'https://supabase.com/dashboard/project/_/settings/api-keys';
 
-const JWT = /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.(eyJ[A-Za-z0-9_-]{10,})\.[A-Za-z0-9_-]{10,}/g;
+const JWT =
+  /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.(eyJ[A-Za-z0-9_-]{10,})\.([A-Za-z0-9_-]{10,})/g;
 const SECRET_KEY = /(?<![A-Za-z0-9_-])sb_secret_[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g;
 /** Env var names with a prefix that the bundler ships to the browser. */
 const PUBLIC_NAME = String.raw`${PUBLIC_ENV_PREFIX}[A-Z0-9_]*SERVICE_ROLE[A-Z0-9_]*\b`;
@@ -61,13 +62,23 @@ function claimsOf(payload: string): Record<string, unknown> | undefined {
   }
 }
 
+/** HS256 signatures are 43 base64url characters; test tokens often have a short made-up one. */
+const MIN_SIGNATURE = 40;
+
 /**
- * A real service_role JWT. The "supabase-demo" one is the public default key of local Supabase
- * (supabase start), published in the Supabase docs: it does not open anyone's project.
+ * A real service_role JWT issued by Supabase: role "service_role", iss "supabase", a project ref,
+ * and a full-length signature. Anything else is a made-up test token, including the
+ * "supabase-demo" key of local Supabase (supabase start), which is public and opens no project.
  */
-function isServiceRoleJwt(payload: string): boolean {
+function isServiceRoleJwt(payload: string, signature: string): boolean {
   const claims = claimsOf(payload);
-  return claims?.role === 'service_role' && claims.iss !== 'supabase-demo';
+  return (
+    claims?.role === 'service_role' &&
+    claims.iss === 'supabase' &&
+    typeof claims.ref === 'string' &&
+    claims.ref.length > 0 &&
+    signature.length >= MIN_SIGNATURE
+  );
 }
 
 function inLineComment(line: string, index: number): boolean {
@@ -85,7 +96,7 @@ type Place = 'browser' | 'public-env' | 'server' | 'script' | 'local-env';
 function keysIn(line: string): { key: string; index: number }[] {
   const keys: { key: string; index: number }[] = [];
   for (const m of line.matchAll(JWT)) {
-    if (isServiceRoleJwt(m[1] ?? '')) keys.push({ key: m[0], index: m.index ?? 0 });
+    if (isServiceRoleJwt(m[1] ?? '', m[2] ?? '')) keys.push({ key: m[0], index: m.index ?? 0 });
   }
   for (const m of line.matchAll(SECRET_KEY)) {
     if (!PLACEHOLDER.test(m[0])) keys.push({ key: m[0], index: m.index ?? 0 });

@@ -8,9 +8,12 @@ import {
 import { scan } from '../../src/scanner.js';
 import { runRule, source } from '../helpers/source.js';
 
+// A full-length (43-character) but clearly fake HS256 signature.
+const SIGNATURE = 'FAKE-TEST-SIGNATURE-' + '0'.repeat(23);
+
 function fakeJwt(role: string): string {
   const b = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
-  return `${b({ alg: 'HS256', typ: 'JWT' })}.${b({ iss: 'supabase', ref: 'fake-test', role })}.FAKE-TEST-SIGNATURE-0000`;
+  return `${b({ alg: 'HS256', typ: 'JWT' })}.${b({ iss: 'supabase', ref: 'fake-test', role })}.${SIGNATURE}`;
 }
 const SERVICE_JWT = fakeJwt('service_role');
 const ANON_JWT = fakeJwt('anon');
@@ -124,10 +127,38 @@ describe('SUPA-001 negatives', () => {
 
   it('ignores the public default key of local Supabase (supabase-demo)', () => {
     const b = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
-    const demo = `${b({ alg: 'HS256' })}.${b({ iss: 'supabase-demo', role: 'service_role' })}.FAKE-TEST-SIGNATURE-0000`;
+    const demo = `${b({ alg: 'HS256' })}.${b({ iss: 'supabase-demo', role: 'service_role' })}.${SIGNATURE}`;
     expect(
       findings({ 'supabase/.env': `SERVICE_ROLE_KEY=${demo}`, 'src/a.ts': `k = '${demo}'` }),
     ).toEqual([]);
+  });
+
+  // Made-up test tokens, as found in e2e scripts of real apps.
+  it.each([
+    ['no issuer', { ref: 'fake-test', role: 'service_role' }, SIGNATURE],
+    ['another issuer', { iss: 'my-app', ref: 'fake-test', role: 'service_role' }, SIGNATURE],
+    ['no project ref', { iss: 'supabase', role: 'service_role' }, SIGNATURE],
+    ['an empty project ref', { iss: 'supabase', ref: '', role: 'service_role' }, SIGNATURE],
+    [
+      'a short signature',
+      { iss: 'supabase', ref: 'fake-test', role: 'service_role' },
+      'FAKE-TEST-sig-0000000000000000000000000',
+    ],
+  ])('ignores a service_role JWT with %s', (_name, claims, signature) => {
+    const b = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
+    const jwt = `${b({ alg: 'HS256', typ: 'JWT' })}.${b(claims)}.${signature}`;
+    expect(
+      findings({
+        'scripts/ci/guard.test.sh': `export SERVICE_ROLE_KEY="${jwt}"`,
+        'src/a.ts': `k = '${jwt}'`,
+      }),
+    ).toEqual([]);
+  });
+
+  it('still finds a token with exactly 40 signature characters', () => {
+    const b = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
+    const jwt = `${b({ alg: 'HS256' })}.${b({ iss: 'supabase', ref: 'fake-test', role: 'service_role' })}.${'F'.repeat(40)}`;
+    expect(findings({ 'src/a.ts': `k = '${jwt}'` })).toHaveLength(1);
   });
 });
 
