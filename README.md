@@ -132,3 +132,6 @@ All keys in the test fixtures are fake (`FAKE-TEST`).
 ## License
 
 [MIT](LICENSE)
+
+The SARIF 2.1.0 schema used by the tests is © OASIS Open; see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
