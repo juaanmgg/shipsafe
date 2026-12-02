@@ -8,6 +8,7 @@ const NON_CLIENT_PATHS = [
   /(?:^|\/)netlify\/functions\//,
   /(?:^|\/)functions\//,
   /(?:^|\/)server\//,
+  /(?:^|\/)backend\//,
   /(?:^|\/)api\//,
   /(?:^|\/)scripts\//,
   /(?:^|\/)app\/(?:.*\/)?route\.[cm]?[jt]sx?$/,

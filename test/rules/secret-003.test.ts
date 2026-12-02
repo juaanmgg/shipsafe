@@ -44,6 +44,13 @@ describe('SECRET-003 positives', () => {
     expect(f.details?.masked).not.toContain(PW);
   });
 
+  it('treats backend/ as server code', () => {
+    expect(
+      one('backend/run-migrations.mjs', `const u = "postgres://u:${PW}@${SUPA_HOST}/db";`).details
+        ?.runsIn,
+    ).toBe('server');
+  });
+
   it('marks browser code and public env vars', () => {
     expect(
       one('src/lib/db.ts', `const u = "postgres://u:${PW}@${SUPA_HOST}/db";`).details?.runsIn,

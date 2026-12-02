@@ -337,6 +337,18 @@ describe('isClientFile', () => {
       expect(isClientFile(source(p, ''))).toBe(true);
     }
   });
+
+  it.each(['backend/run-migrations.mjs', 'backend/scripts/check-rls.js', 'apps/backend/src/db.ts'])(
+    'treats %s as server code (backend/ folder)',
+    (p) => {
+      expect(isClientFile(source(p, ''))).toBe(false);
+    },
+  );
+
+  it('reports a key in backend/ with the server explanation', () => {
+    const [f] = findings({ 'backend/run-migrations.mjs': `const key = '${SERVICE_JWT}';` });
+    expect(f?.details?.runsIn).toBe('server');
+  });
 });
 
 describe('SUPA-001 never leaks the secret', () => {
