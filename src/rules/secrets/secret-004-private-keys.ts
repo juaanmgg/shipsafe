@@ -16,6 +16,12 @@ const BASE64_LINE = /^[A-Za-z0-9+/]+={0,2}$/;
 const MIN_BODY = 64;
 const MAX_SEGMENTS = 200;
 
+/**
+ * Key of a local development certificate, as created by mkcert: localhost-key.pem,
+ * localhost+2-key.pem, myapp.local-key.pem. It only protects connections to your own machine.
+ */
+const LOCAL_CERT_KEY = /(?:^|\/)(?:localhost(?:\+\d+)?|[^/]+\.local)-key\.pem$/i;
+
 const LOCKFILE =
   /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lock)$/;
 
@@ -61,6 +67,7 @@ const typeOf = (prefix: string) => prefix.trim() || 'PKCS#8';
 function check(file: SourceFile): Finding[] {
   const findings: Finding[] = [];
   const example = isTestOrDoc(file.path);
+  const localCert = LOCAL_CERT_KEY.test(file.path);
   file.lines.forEach((line, i) => {
     for (const m of line.matchAll(BEGIN)) {
       const end = (m.index ?? 0) + m[0].length;
@@ -71,10 +78,14 @@ function check(file: SourceFile): Finding[] {
         file: file.path,
         line: i + 1,
         column: (m.index ?? 0) + 1,
-        ...(example && { severity: 'medium' as const }),
+        ...(localCert ? { severity: 'low' as const } : example && { severity: 'medium' as const }),
         // Only the marker: no part of the key body is ever shown.
         evidence: maskLine(line.slice(0, end) + (rest ? '****…' : ''), []),
-        details: { type: typeOf(m[1] ?? ''), ...gitDetail(file) },
+        details: {
+          type: typeOf(m[1] ?? ''),
+          ...(localCert && { localCert: 'true' }),
+          ...gitDetail(file),
+        },
       });
     }
   });
@@ -149,12 +160,32 @@ const T = {
   },
 };
 
+const LOCAL_CERT_NOTE: Record<Lang, string> = {
+  en:
+    'this is the key of a local development certificate (for example made with mkcert): it only ' +
+    'protects connections to your own machine, so the risk is low. Keep it out of git anyway, and ' +
+    'never use it for a real domain.',
+  es:
+    'es la clave de un certificado de desarrollo local (por ejemplo creado con mkcert): solo ' +
+    'protege conexiones a tu propia máquina, así que el riesgo es bajo. Aun así, sácala de git y ' +
+    'no la uses nunca para un dominio real.',
+};
+
+function explain(fs: Finding[], lang: Lang): string {
+  const local = [...new Set(fs.filter((f) => d(f, 'localCert') === 'true').map((f) => f.file))];
+  const base =
+    local.length > 0
+      ? `${T[lang].explain}\n${local.join(', ')}: ${LOCAL_CERT_NOTE[lang]}`
+      : T[lang].explain;
+  return withEnvGitNote(withExampleNote(base, fs, lang), fs, lang, 'key');
+}
+
 const list = (fs: Finding[], lang: Lang) =>
   bullets(fs.map((f) => `${at(f)} (${lang === 'en' ? 'type' : 'tipo'} ${d(f, 'type')})`));
 
 export const secret004: Rule = {
   id: ID,
-  severity: 'critical', // tests, fixtures and docs: medium
+  severity: 'critical', // tests, fixtures and docs: medium; local certificate keys: low
   category: 'secrets',
   appliesTo: (file) => !LOCKFILE.test(file.path),
   // Only files in the repository: a key file that git does not track is not exposed by it.
@@ -162,13 +193,13 @@ export const secret004: Rule = {
   text: {
     en: {
       title: 'Private key stored in the repository',
-      explain: (fs) => withEnvGitNote(withExampleNote(T.en.explain, fs, 'en'), fs, 'en', 'key'),
+      explain: (fs) => explain(fs, 'en'),
       fix: () => T.en.fix.map((s, i) => `${i + 1}. ${s}`).join(' '),
       fixPrompt: (fs) => T.en.prompt(list(fs, 'en')),
     },
     es: {
       title: 'Clave privada guardada en el repositorio',
-      explain: (fs) => withEnvGitNote(withExampleNote(T.es.explain, fs, 'es'), fs, 'es', 'key'),
+      explain: (fs) => explain(fs, 'es'),
       fix: () => T.es.fix.map((s, i) => `${i + 1}. ${s}`).join(' '),
       fixPrompt: (fs) => T.es.prompt(list(fs, 'es')),
     },

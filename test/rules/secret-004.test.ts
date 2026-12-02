@@ -72,6 +72,39 @@ describe('SECRET-004 severity', () => {
   );
 });
 
+describe('SECRET-004 local development certificates', () => {
+  it.each([
+    'localhost-key.pem',
+    'certs/localhost+2-key.pem',
+    'myapp.local-key.pem',
+    'test/localhost-key.pem',
+  ])('is low for %s', (path) => {
+    expect(findings({ [path]: pem('PRIVATE KEY') })[0]?.severity).toBe('low');
+  });
+
+  it.each(['localhost.pem', 'server-key.pem', 'localhost-key.pem.bak', 'prod.example.com-key.pem'])(
+    'keeps the usual severity for %s',
+    (path) => {
+      expect(findings({ [path]: pem('PRIVATE KEY') })[0]?.severity).toBeUndefined();
+    },
+  );
+
+  it.each(['en', 'es'] as const)('explains why the risk is low (%s)', (lang) => {
+    const fs = findings({
+      'localhost-key.pem': pem('PRIVATE KEY'),
+      'server.pem': pem('PRIVATE KEY'),
+    });
+    const explain = secret004.text[lang].explain;
+    const text = typeof explain === 'function' ? explain(fs) : explain;
+    expect(text).toContain(
+      lang === 'en'
+        ? 'localhost-key.pem: this is the key of a local development certificate'
+        : 'localhost-key.pem: es la clave de un certificado de desarrollo local',
+    );
+    expect(text).not.toContain('server.pem:');
+  });
+});
+
 describe('SECRET-004 negatives', () => {
   it.each([
     ['public key', pem('PUBLIC KEY')],
