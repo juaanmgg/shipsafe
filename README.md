@@ -102,6 +102,8 @@ verified), the report says so right below the score. A 100/100 never hides what 
   and must be rotated; if it only exists on your computer, it tells you to add it to `.gitignore`.
   A `.env` that was committed before being added to `.gitignore` is still scanned.
 
+To report a security problem privately, see [SECURITY.md](SECURITY.md).
+
 ## Rules
 
 | ID         | Severity                       | What it finds                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
