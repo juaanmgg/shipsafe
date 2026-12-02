@@ -37,13 +37,22 @@ function sourceOf(path: string): Source | undefined {
 }
 
 type Event =
-  | { kind: 'create'; key: string; name: string; file: string; line: number; index: number }
+  | {
+      kind: 'create';
+      key: string;
+      name: string;
+      /** "create table if not exists": a table that already exists keeps its state. */
+      ifNotExists: boolean;
+      file: string;
+      line: number;
+      index: number;
+    }
   | { kind: 'rls'; key: string; enabled: boolean; index: number }
   | { kind: 'drop'; key: string; index: number }
   | { kind: 'rename'; key: string; to: string; index: number };
 
 const CREATE = new RegExp(
-  String.raw`\bcreate\s+(?:(?:global\s+|local\s+)?(temp|temporary)\s+|unlogged\s+)?table\s+(?:if\s+not\s+exists\s+)?(${QUALIFIED})`,
+  String.raw`\bcreate\s+(?:(?:global\s+|local\s+)?(temp|temporary)\s+|unlogged\s+)?table\s+(if\s+not\s+exists\s+)?(${QUALIFIED})`,
   'gi',
 );
 const ALTER_RLS = new RegExp(
@@ -68,11 +77,12 @@ function eventsOf(file: SourceFile): Event[] {
   for (const m of text.matchAll(CREATE)) {
     // Ignore temp tables and "create table" inside function bodies.
     if (m[1] || inRanges(m.index, dollarRanges)) continue;
-    const { key } = keyOf(m[2]!);
+    const { key } = keyOf(m[3]!);
     events.push({
       kind: 'create',
       key,
       name: key,
+      ifNotExists: m[2] !== undefined,
       file: file.path,
       line: lineAt(text, m.index),
       index: m.index,
@@ -130,6 +140,9 @@ function replay(migrations: SourceFile[], loose: SourceFile[]): Replay {
   const byPath = (a: SourceFile, b: SourceFile) => a.path.localeCompare(b.path);
   const ordered = [...[...migrations].sort(byPath), ...[...loose].sort(byPath)];
   const looseFiles = new Set(loose.map((f) => f.path));
+  // RLS changed on a table no migration has created yet: it was created outside the migrations
+  // (e.g. in the dashboard). A later "create table if not exists" of it changes nothing.
+  const rlsBeforeCreate = new Map<string, boolean>();
 
   for (const file of ordered) {
     for (const e of eventsOf(file)) {
@@ -142,16 +155,25 @@ function replay(migrations: SourceFile[], loose: SourceFile[]): Replay {
             loose: looseFiles.has(file.path),
             file: e.file,
             line: e.line,
-            rls: false,
+            // A plain "create table" makes a new table, which starts without RLS.
+            rls: e.ifNotExists && rlsBeforeCreate.get(e.key) === true,
           });
+          rlsBeforeCreate.delete(e.key);
         }
         everCreated.add(e.key);
-      } else if (e.kind === 'rls' && t) {
-        t.rls = e.enabled;
+      } else if (e.kind === 'rls') {
+        if (t) t.rls = e.enabled;
+        else rlsBeforeCreate.set(e.key, e.enabled);
       } else if (e.kind === 'drop') {
         tables.delete(e.key);
+        rlsBeforeCreate.delete(e.key);
       } else if (e.kind === 'rename') {
         everCreated.add(e.to);
+        const pending = rlsBeforeCreate.get(e.key);
+        if (pending !== undefined && !t) {
+          rlsBeforeCreate.delete(e.key);
+          rlsBeforeCreate.set(e.to, pending);
+        }
         if (t) {
           tables.delete(e.key);
           tables.set(e.to, { ...t, name: e.to });

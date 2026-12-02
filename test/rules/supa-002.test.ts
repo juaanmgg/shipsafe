@@ -752,3 +752,62 @@ describe('SUPA-002 RLS enabled in a loop of a DO block', () => {
     }
   });
 });
+
+describe('SUPA-002 RLS enabled before "create table if not exists"', () => {
+  const M3 = 'supabase/migrations/20240103000000_later.sql';
+
+  it('keeps RLS enabled on a table that existed before the migrations created it', () => {
+    expect(
+      tablesWithoutRls({
+        [M1]: 'alter table public.legacy enable row level security;',
+        [M2]: 'create table if not exists public.legacy (id int);',
+      }),
+    ).toEqual([]);
+  });
+
+  it('uses the last RLS state before the create', () => {
+    expect(
+      tablesWithoutRls({
+        [M1]: 'alter table legacy enable row level security;',
+        [M2]: 'alter table legacy disable row level security;',
+        [M3]: 'create table if not exists legacy (id int);',
+      }),
+    ).toEqual([`public.legacy ${M3}:1`]);
+  });
+
+  it('a plain "create table" makes a new table, without RLS', () => {
+    expect(
+      tablesWithoutRls({
+        [M1]: 'alter table legacy enable row level security;',
+        [M2]: 'create table legacy (id int);',
+      }),
+    ).toEqual([`public.legacy ${M2}:1`]);
+  });
+
+  it('forgets the RLS state of a table that is dropped before the create', () => {
+    expect(
+      tablesWithoutRls({
+        [M1]: 'alter table legacy enable row level security;\ndrop table if exists legacy;',
+        [M2]: 'create table if not exists legacy (id int);',
+      }),
+    ).toEqual([`public.legacy ${M2}:1`]);
+  });
+
+  it('does not apply the RLS state of another table', () => {
+    expect(
+      tablesWithoutRls({
+        [M1]: 'alter table legacy enable row level security;',
+        [M2]: 'create table if not exists other (id int);',
+      }),
+    ).toEqual([`public.other ${M2}:1`]);
+  });
+
+  it('follows a rename of a table created outside the migrations', () => {
+    expect(
+      tablesWithoutRls({
+        [M1]: 'alter table old_name enable row level security;\nalter table old_name rename to new_name;',
+        [M2]: 'create table if not exists new_name (id int);',
+      }),
+    ).toEqual([]);
+  });
+});
