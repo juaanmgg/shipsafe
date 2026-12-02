@@ -1,26 +1,73 @@
 # shipsafe
 
-A security check for apps built with AI tools (Claude, Lovable, Bolt, Cursor, v0…).
-
-`shipsafe` looks at **your own project folder** and finds the mistakes that AI-generated apps
-make most often: API keys pasted into the code, the Supabase admin key shipped to the browser,
-database tables that anyone can read. Every finding comes with a plain-language explanation,
-step-by-step fix, and a **ready-to-paste prompt** you can give to Claude or Lovable so they
-fix it for you.
-
-It is made for people who build apps without being security experts. No jargon needed.
-
-## Usage
-
-Run it in your project folder (requires Node.js 22 or newer):
+**A free, local security check for apps built with AI tools (Lovable, Bolt, Cursor, Claude, v0…):
+it finds exposed keys, leaked Supabase admin keys and tables without Row Level Security, and
+gives you a prompt to fix each one.**
 
 ```sh
 npx shipsafe
 ```
 
-Or point it at a folder:
+Real output on a small vulnerable Vite + Supabase app (shortened where marked `[…]`):
+
+```
+shipsafe v0.2.0 · 13 files scanned in my-app
+
+  Score 25/100   4 critical · 1 high · 0 medium · 0 low
+
+────────────────────────────────────────────────────────────────────────────────
+
+  CRITICAL   SECRET-001  API key written directly in the code  (2 places)
+
+   src/lib/ai.ts:1
+     const OPENAI_API_KEY = 'sk-proj-****…0000';
+   src/lib/claude.ts:2
+     'x-api-key': 'sk-ant-****…0000',
+
+   What's wrong
+     A secret API key is pasted straight into a file. Anyone who can see your
+     code (a public repo, a teammate, or the browser if this file ends up in
+     […]
+
+  CRITICAL   SUPA-001  Supabase admin key (service_role) exposed  (2 places)
+
+   src/lib/admin.ts:6
+     import.meta.env.VITE_SUPABASE_SERVICE_ROLE_KEY,
+   src/lib/supabase.ts:4
+     const SUPABASE_KEY = 'eyJh****…0000';
+   […]
+
+  HIGH   SUPA-002  Database table probably without Row Level Security  (1 place)
+
+   supabase/migrations/20240101000000_init.sql:13
+     create table public.todos
+   […]
+```
+
+Every finding comes with a plain-language explanation, step-by-step fix, and a
+**ready-to-paste prompt** you can give to Claude, Lovable or Cursor so they fix it for you. It is
+made for people who build apps without being security experts.
+
+## What it checks
+
+| Rule       | What it finds                                                                                          | Severity                       |
+| ---------- | ------------------------------------------------------------------------------------------------------ | ------------------------------ |
+| SECRET-001 | API keys written in the code: Anthropic, OpenAI, Stripe live, AWS, GitHub                              | critical / medium              |
+| SECRET-002 | Weak or hardcoded app secrets that sign logins (`JWT_SECRET`, `SECRET_KEY`…), default admin passwords  | critical / high / medium / low |
+| SECRET-003 | Database URLs with the password in them (Postgres, MySQL, MongoDB, the Supabase pooler)                | critical / medium / low        |
+| SECRET-004 | Private keys (`-----BEGIN … PRIVATE KEY-----`), including service account JSON files                   | critical / medium / low        |
+| SUPA-001   | The Supabase `service_role` (admin) key in the repository, in browser code or in a public env variable | critical / medium / low        |
+| SUPA-002   | Supabase tables created without Row Level Security in your migrations                                  | high / medium                  |
+
+Findings in tests, fixtures and docs are usually examples, so they are reported as medium; values
+that only point to your own machine (localhost) are low. Full details are [below](#rule-details).
+
+## Usage
+
+Run it in your project folder (requires Node.js 22 or newer), or point it at a folder:
 
 ```sh
+npx shipsafe
 npx shipsafe path/to/my-app
 ```
 
@@ -38,63 +85,66 @@ each rule's fix in `help`. Secrets stay masked there too.
 **Exit codes:** `0` when there are no critical or high findings, `1` when there are (so you can
 use it in CI), `2` on errors such as a missing folder.
 
-## Example output
-
-```
-shipsafe v0.1.0 · 13 files scanned in my-app
-
-  Score 25/100   4 critical · 1 high · 0 medium · 0 low
-
-────────────────────────────────────────────────────────────────────────────────
-
-  CRITICAL   SECRET-001  API key written directly in the code  (2 places)
-
-   src/lib/ai.ts:1
-     const OPENAI_API_KEY = 'sk-proj-****…0000';
-   src/lib/claude.ts:2
-     'x-api-key': 'sk-ant-****…0000',
-
-   What's wrong
-     A secret API key is pasted straight into a file. Anyone who can see your
-     code (a public repo, a teammate, or the browser if this file ends up in
-     your website) can copy it and use your account: spend your credits, read
-     your data or rack up charges in your name. Deleting the line is not enough,
-     because the key stays in your git history and in any copy already made.
-
-   How to fix it
-     1. Revoke (delete) the exposed key now in the provider dashboard and create
-        a new one.
-     2. Do not put the new key in browser code, not even through an environment
-        variable. In Vite, Next.js and Create React App, variables that start
-        with VITE_, NEXT_PUBLIC_ or REACT_APP_ are copied into your website, so
-        the key would still be public.
-     3. Move the call to the provider to a backend: a Supabase Edge Function or
-        an API route on your server. Save the key there as a server secret (for
-        example with "supabase secrets set").
-     4. Make your frontend call that backend instead of calling the provider
-        directly.
-
-   Prompt to fix it (paste it into Claude, Lovable, Cursor…)
-     Before changing any code, remind me to revoke these exposed API keys in
-     each provider's dashboard and create new ones: they have been exposed, so
-     removing them from the code is not enough.
-     - OpenAI key starting with sk-proj-****…0000:
-       https://platform.openai.com/api-keys
-     […]
-```
-
 The score goes from 0 to 100. Each rule with findings lowers it (critical −30, high −15,
 medium −5, low −2), and any critical finding caps it at 40. When something could not be checked
 (for example, a Supabase project with no SQL migrations, so Row Level Security cannot be
 verified), the report says so right below the score. A 100/100 never hides what was not checked.
 
-## Your code never leaves your computer
+## Measured on real apps
 
-- `shipsafe` runs entirely on your machine. It makes **no network requests** and has **no
-  telemetry**.
-- It only scans local folders you point it at. It does not scan websites or URLs.
-- Secrets are **always masked** (`sk-ant-****…a1b2`): in the terminal, in the JSON output and in
-  the fix prompts. A full key is never printed.
+shipsafe 0.2.0 was run on two corpora of real apps. They were only read, never installed or
+run, no key was ever tested against a service, and apps are identified only by a hash.
+
+- **Lovable + Supabase:** 297 public GitHub repositories created with Lovable that use
+  `@supabase/supabase-js` (last commit in 2026, one repository per owner).
+- **Vibe-coded apps:** a random sample of 500 apps (stratified by model) from the
+  [harisec/vibe-coded-web-apps](https://huggingface.co/datasets/harisec/vibe-coded-web-apps)
+  dataset of apps generated by different AI models. None of them uses Supabase.
+
+| Rule       | Lovable + Supabase (297 apps) | Vibe-coded apps (500 apps) | Precision, reviewed by hand       |
+| ---------- | ----------------------------- | -------------------------- | --------------------------------- |
+| SECRET-001 | 4 apps (1.3%)                 | 0 apps (0%)                | precision not yet measured        |
+| SECRET-002 | 25 apps (8.4%)                | 305 apps (61.0%)           | 20/20 = 100% (95% CI 83.2%–100%)¹ |
+| SECRET-003 | 20 apps (6.7%)                | 12 apps (2.4%)             | TODO: under review                |
+| SECRET-004 | 3 apps (1.0%)                 | 0 apps (0%)                | precision not yet measured        |
+| SUPA-001   | 23 apps (7.7%)                | n/a (no Supabase apps)     | TODO: under review                |
+| SUPA-002   | 33 apps (11.1%)               | n/a (no Supabase apps)     | precision not yet measured        |
+| Any rule   | 72 apps (24.2%)               | 306 apps (61.2%)           |                                   |
+
+¹ 20 random SECRET-002 findings from the vibe-coded apps (seed 42), reviewed on 2026-11-28 with
+an earlier version of the rule. The interval is the exact 95% binomial (Clopper-Pearson)
+interval: with 20 findings it is wide on purpose.
+
+"Apps" counts apps with at least one finding of that rule, of any severity (including medium
+findings in tests and docs, and low findings that only point to localhost).
+
+## How it compares
+
+shipsafe is meant to sit next to the tools you may already use, not to replace them:
+
+- **Lovable's built-in security scan** looks at your live Supabase project, so it can see things
+  shipsafe cannot, such as RLS enabled from the dashboard. shipsafe looks at the code instead:
+  keys and passwords in files, the admin key in the browser, and what your migrations do.
+- **AI security reviewers such as Codex Security** reason about your code with a model and can
+  find logic bugs that fixed rules never will.
+
+What shipsafe adds:
+
+- **Local:** it runs on your machine; your code never leaves it.
+- **Free:** no account, no API key, no usage limits.
+- **Deterministic:** the same code always gives the same findings, so it works as a CI check.
+- **Covers what you commit:** it checks every file in your repository, not just the code your app
+  runs, and tells you when a `.env` with a secret is versioned in git. It does not read old
+  commits: a key you deleted from the code is still in your git history, so rotate it anyway.
+
+## Privacy: your code never leaves your computer
+
+- **No network:** shipsafe makes no network requests.
+- **No telemetry:** it does not collect or send anything, not even usage statistics.
+- **Secrets always masked** (`sk-ant-****…a1b2`): in the terminal, in JSON, in SARIF and in the fix
+  prompts. A full key is never printed.
+- It only scans local folders you point it at, never websites or URLs, and it never runs code
+  from your project.
 - It respects your `.gitignore` and skips `node_modules`, `.git`, binary files and files larger
   than 1 MB.
 - Inside a git repository it checks (with `git ls-files`, locally) whether each `.env` file with a
@@ -104,20 +154,23 @@ verified), the report says so right below the score. A 100/100 never hides what 
 
 To report a security problem privately, see [SECURITY.md](SECURITY.md).
 
-## Rules
+## Rule details
 
-| ID         | Severity                       | What it finds                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| ---------- | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| SECRET-001 | critical / medium              | API keys written directly in the code: Anthropic, OpenAI, Stripe live, AWS and GitHub. Placeholders like `sk-xxxx` are ignored. In tests, fixtures and Markdown docs it is medium: probably an example, but a real key there is exposed too. The fix depends on where the key is: browser code must move the call to a backend, server code should read it from an environment variable.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| SECRET-002 | critical / high / medium / low | App secrets that are weak or written in the code: `JWT_SECRET`, `SESSION_SECRET`, Django/Flask `SECRET_KEY`, Laravel `APP_KEY`, Rails `secret_key_base`, default admin passwords, `jwt.sign(..., 'secret')`, `session({ secret: ... })` and default values such as `process.env.JWT_SECRET ?? 'secret'`. With them anyone can forge a login session. Well-known values (from tutorials) are critical; short or hardcoded ones are high, and so is anything in a local `docker-compose` file (but not in `*prod*` compose files or Dockerfiles). `.env.example` and development-only config are ignored. In tests, fixtures and Markdown docs it is medium, and obvious placeholders there are ignored. A `.env` that only points to localhost is medium, and e2e tests or maintenance scripts that only point to localhost are low. A default value for a missing variable is ignored when the same file stops the app if that variable is missing. |
-| SECRET-003 | critical / medium / low        | Database connection URLs with the password written in them (`postgres://`, `postgresql://`, `mysql://`, `mariadb://`, `mongodb://`, `mongodb+srv://`, including the Supabase pooler) in files of the repository or in browser code. A `.env` or server file that git does not track is where the URL should be and is not reported. Placeholders such as `[YOUR-PASSWORD]`, `<password>`, `${DB_PASSWORD}` or `TU_CONTRASEÑA`, and made-up hosts (`db.SEU_PROJETO.supabase.co`, a Supabase host without a real project ref) are ignored. Low when the host is your own machine (localhost, 127.0.0.1, a docker-compose service); medium in tests and docs. The fix starts by resetting the database password in the Supabase dashboard.                                                                                                                                                                                                             |
-| SECRET-004 | critical / medium / low        | Private keys (`-----BEGIN ... PRIVATE KEY-----`: PKCS#8, RSA, EC, OpenSSH, encrypted, PGP) in files of the repository, also inside JSON (Firebase/Google service accounts) or code strings. Public keys and certificates are ignored, and so are markers without a real key body (code that checks the marker, templates, placeholders). Key files that git does not track are not reported. Medium in tests, fixtures and docs; low for local development certificate keys (`localhost-key.pem`, `*.local-key.pem`, as made by mkcert). Only the marker is shown, never the key.                                                                                                                                                                                                                                                                                                                                                                   |
-| SUPA-001   | critical / medium / low        | The Supabase `service_role` (admin) key exposed: hardcoded (JWT or `sb_secret_`) in any file of the repository, including Edge Functions, server code, SQL and committed `.env` files; read from public env vars such as `import.meta.env.VITE_SUPABASE_SERVICE_ROLE_KEY` in browser code; or stored in a `VITE_`/`NEXT_PUBLIC_` variable, even in a gitignored `.env`, since the build publishes those. Medium in tests and docs. Low in a `.env` file that git does not track and without a public prefix: the key is where it should be, it just must never be committed. The public local-development key (`supabase-demo`) is ignored.                                                                                                                                                                                                                                                                                                         |
-| SUPA-002   | high / medium                  | Tables in your Supabase migrations (`supabase/migrations/`, `supabase/schema.sql`, `supabase/schemas/`) that are created without `enable row level security` (or have it disabled later). Loose `.sql` files right in `supabase/` (e.g. `RUN_ME.sql`) are medium, since they may never have been run; a schema dump in the root (`supabase_export*.sql`, `schema.sql`) that enables RLS on a table clears it. Other SQL (Prisma migrations, rollbacks, tests, `*backup*` folders) is not read. Reported as _probable_, since RLS can also be enabled from the Supabase dashboard. Only checked when your browser code uses the Supabase SDK; warns when there are no migrations to check, and lists the tables in `src/integrations/supabase/types.ts` that no migration creates.                                                                                                                                                                   |
+**SECRET-001** (critical / medium): API keys written directly in the code: Anthropic, OpenAI, Stripe live, AWS and GitHub. Placeholders like `sk-xxxx` are ignored. In tests, fixtures and Markdown docs it is medium: probably an example, but a real key there is exposed too. The fix depends on where the key is: browser code must move the call to a backend, server code should read it from an environment variable.
 
-More rules are planned: `.env` files not ignored by git, secrets in `VITE_*`/`NEXT_PUBLIC_*`
-variables, Firebase rules open to everyone, source maps in production builds and dangerous code
-such as `eval`.
+**SECRET-002** (critical / high / medium / low): App secrets that are weak or written in the code: `JWT_SECRET`, `SESSION_SECRET`, Django/Flask `SECRET_KEY`, Laravel `APP_KEY`, Rails `secret_key_base`, default admin passwords, `jwt.sign(..., 'secret')`, `session({ secret: ... })` and default values such as `process.env.JWT_SECRET ?? 'secret'`. With them anyone can forge a login session. Well-known values (from tutorials) are critical; short or hardcoded ones are high, and so is anything in a local `docker-compose` file (but not in `*prod*` compose files or Dockerfiles). `.env.example` and development-only config are ignored. In tests, fixtures and Markdown docs it is medium, and obvious placeholders there are ignored. A `.env` that only points to localhost is medium, and e2e tests or maintenance scripts that only point to localhost are low. A default value for a missing variable is ignored when the same file stops the app if that variable is missing.
+
+**SECRET-003** (critical / medium / low): Database connection URLs with the password written in them (`postgres://`, `postgresql://`, `mysql://`, `mariadb://`, `mongodb://`, `mongodb+srv://`, including the Supabase pooler) in files of the repository or in browser code. A `.env` or server file that git does not track is where the URL should be and is not reported. Placeholders such as `[YOUR-PASSWORD]`, `<password>`, `${DB_PASSWORD}` or `TU_CONTRASEÑA`, and made-up hosts (`db.SEU_PROJETO.supabase.co`, a Supabase host without a real project ref) are ignored. Low when the host is your own machine (localhost, 127.0.0.1, a docker-compose service); medium in tests and docs. The fix starts by resetting the database password in the Supabase dashboard.
+
+**SECRET-004** (critical / medium / low): Private keys (`-----BEGIN ... PRIVATE KEY-----`: PKCS#8, RSA, EC, OpenSSH, encrypted, PGP) in files of the repository, also inside JSON (Firebase/Google service accounts) or code strings. Public keys and certificates are ignored, and so are markers without a real key body (code that checks the marker, templates, placeholders). Key files that git does not track are not reported. Medium in tests, fixtures and docs; low for local development certificate keys (`localhost-key.pem`, `*.local-key.pem`, as made by mkcert). Only the marker is shown, never the key.
+
+**SUPA-001** (critical / medium / low): The Supabase `service_role` (admin) key exposed: hardcoded (JWT or `sb_secret_`) in any file of the repository, including Edge Functions, server code, SQL and committed `.env` files; read from public env vars such as `import.meta.env.VITE_SUPABASE_SERVICE_ROLE_KEY` in browser code; or stored in a `VITE_`/`NEXT_PUBLIC_` variable, even in a gitignored `.env`, since the build publishes those. Medium in tests and docs. Low in a `.env` file that git does not track and without a public prefix: the key is where it should be, it just must never be committed. The public local-development key (`supabase-demo`) is ignored.
+
+**SUPA-002** (high / medium): Tables in your Supabase migrations (`supabase/migrations/`, `supabase/schema.sql`, `supabase/schemas/`) that are created without `enable row level security` (or have it disabled later). Loose `.sql` files right in `supabase/` (e.g. `RUN_ME.sql`) are medium, since they may never have been run; a schema dump in the root (`supabase_export*.sql`, `schema.sql`) that enables RLS on a table clears it. Other SQL (Prisma migrations, rollbacks, tests, `*backup*` folders) is not read. Reported as _probable_, since RLS can also be enabled from the Supabase dashboard. Only checked when your browser code uses the Supabase SDK; warns when there are no migrations to check, and lists the tables in `src/integrations/supabase/types.ts` that no migration creates.
+
+More rules are planned: Firebase rules open to everyone, source maps in production builds,
+dangerous code such as `eval`, and an opt-in `--online` check of your dependencies against
+OSV.dev.
 
 ## Development
 
@@ -129,7 +182,8 @@ npm run build   # compiles to dist/
 node dist/cli.js test/fixtures/vulnerable-vite-supabase
 ```
 
-All keys in the test fixtures are fake (`FAKE-TEST`).
+All keys in the test fixtures are fake (`FAKE-TEST`). See [CHANGELOG.md](CHANGELOG.md) for what
+changed in each version.
 
 ## License
 
