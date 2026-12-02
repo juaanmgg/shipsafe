@@ -1,0 +1,61 @@
+# Changelog
+
+All notable changes to shipsafe are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
+[semantic versioning](https://semver.org/) (while in 0.x, a minor version may change behavior).
+
+## [0.2.0] - 2026-12-02
+
+First version prepared for npm.
+
+### Changed
+
+- **Renamed to shipsafe.** Version 0.1.0 was developed under the name `vibescan` and was never
+  published. Run it with `npx shipsafe`.
+- **SUPA-001** now finds the `service_role` key (JWT or `sb_secret_`) in any file of the
+  repository, not only in browser code: Edge Functions, server code, scripts, SQL (for example cron
+  jobs), `.env` files and HTML pages. The explanation and the fix depend on where the key is
+  (browser, public env variable, server, script). It is medium in tests and docs, low in a `.env`
+  that git does not track (without a public prefix), and the public `supabase-demo` key of local
+  Supabase is ignored. It only counts real reads of public env variables, not names in strings.
+- **SUPA-002** compares `src/integrations/supabase/types.ts` with the migrations and lists the
+  tables it cannot verify; reads loose `.sql` files in `supabase/` (medium) and root schema dumps;
+  skips rollbacks, tests and `*backup*` folders; follows `create table if not exists`; and says
+  "probable", since RLS can also be enabled in the dashboard.
+- **SECRET-001**: findings in tests, fixtures and Markdown docs are medium instead of ignored.
+- Files under `backend/` count as server code in every rule.
+- The scanner tells versioned `.env` files from local ones (`git ls-files`, locally): a versioned
+  `.env` means the secret is already exposed and must be rotated. A `.env` committed before being
+  added to `.gitignore` is still scanned.
+
+### Added
+
+- **SECRET-002**: weak or hardcoded app secrets (`JWT_SECRET`, `SESSION_SECRET`, `SECRET_KEY`,
+  `APP_KEY`, `secret_key_base`, default admin passwords). Medium in tests and docs, medium or low
+  when the file only points to localhost; defaults guarded by a startup check, template values
+  (`<…>`) and digests of a secret are ignored.
+- **SECRET-003**: database URLs with a password (Postgres, MySQL, MariaDB, MongoDB, the Supabase
+  pooler), with a fix that starts by resetting the password in the Supabase dashboard.
+- **SECRET-004**: private keys (PKCS#8, RSA, EC, OpenSSH, encrypted, PGP), also inside service
+  account JSON files. Local development certificate keys (`localhost-key.pem`) are low.
+- **SARIF 2.1.0 output** with `--format sarif` for CI and GitHub code scanning, validated against
+  the official OASIS schema. `--format pretty|json|sarif` replaces `--json`, which still works.
+- `SECURITY.md` (private vulnerability reports) and `THIRD_PARTY_NOTICES.md`.
+
+### Fixed
+
+- AWS key ids are no longer found inside base64 blobs or SRI hashes.
+- Root-level Node scripts (for example `apply-migrations.mjs`) are no longer treated as browser
+  code.
+
+## 0.1.0 - 2026-11-28
+
+Never published (developed as `vibescan`).
+
+- Command line tool that scans a local project folder, respecting `.gitignore`.
+- Rules: **SECRET-001** (API keys in the code), **SUPA-001** (Supabase `service_role` key in
+  browser code) and **SUPA-002** (tables without Row Level Security in Supabase migrations).
+- Pretty and JSON reports in English and Spanish (`--lang es`), a 0–100 score, a ready-to-paste
+  fix prompt per rule, secrets always masked, and exit code 1 on critical or high findings.
+
+[0.2.0]: https://github.com/juaanmgg/shipsafe/releases/tag/v0.2.0
