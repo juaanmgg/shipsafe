@@ -3,7 +3,14 @@ import type { Finding, Rule, SourceFile } from '../../types.js';
 import { isBrowserFile, PUBLIC_ENV_PREFIX } from '../shared/client-files.js';
 import { at, bullets, detail as d, uniqueBy } from '../shared/prompt.js';
 import { gitDetail, withEnvGitNote } from '../shared/env-files.js';
-import { isTestOrDoc, PLACEHOLDER, withExampleNote } from '../shared/test-or-doc.js';
+import {
+  isDoc,
+  isTest,
+  looksLikeExample,
+  PLACEHOLDER,
+  REAL_IN_DOCS,
+  withExampleNote,
+} from '../shared/test-or-doc.js';
 
 interface Provider {
   name: string;
@@ -80,13 +87,16 @@ function runsIn(file: SourceFile, allFiles: SourceFile[], line: string): 'browse
 
 function check(file: SourceFile, allFiles: SourceFile[]): Finding[] {
   const findings: Finding[] = [];
-  // Tests and docs: probably an example, but a real key there is exposed all the same.
-  const example = isTestOrDoc(file.path);
+  // Tests: probably an example, but a real key there is exposed all the same. Docs: only when the
+  // key looks like one; a real-looking key pasted into a README keeps the rule severity.
+  const test = isTest(file.path);
+  const doc = isDoc(file.path);
   file.lines.forEach((line, i) => {
     for (const p of PROVIDERS) {
       for (const m of line.matchAll(p.pattern)) {
         const secret = m[0];
         if (PLACEHOLDER.test(secret)) continue;
+        const example = test || (doc && looksLikeExample(secret));
         findings.push({
           ruleId: 'SECRET-001',
           file: file.path,
@@ -100,6 +110,7 @@ function check(file: SourceFile, allFiles: SourceFile[]): Finding[] {
             dashboard: p.dashboard,
             envVar: p.envVar,
             runsIn: runsIn(file, allFiles, line),
+            ...(doc && !example && REAL_IN_DOCS),
             ...gitDetail(file),
           },
         });

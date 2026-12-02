@@ -4,7 +4,15 @@ import { isBrowserFile, PUBLIC_ENV_PREFIX } from '../shared/client-files.js';
 import { gitDetail, isEnvFile, withEnvGitNote } from '../shared/env-files.js';
 import { isLocalHost } from '../shared/local-hosts.js';
 import { at, bullets, detail as d } from '../shared/prompt.js';
-import { isTestOrDoc, PLACEHOLDER, withExampleNote } from '../shared/test-or-doc.js';
+import {
+  isDoc,
+  isTest,
+  isTestOrDoc,
+  looksLikeExample,
+  PLACEHOLDER,
+  REAL_IN_DOCS,
+  withExampleNote,
+} from '../shared/test-or-doc.js';
 
 const ID = 'SECRET-003';
 
@@ -64,6 +72,18 @@ function isPlaceholderHost(host: string): boolean {
   );
 }
 
+/**
+ * A real Supabase project: db.<20-letter ref>.supabase.co (or <ref>.supabase.co), or the pooler
+ * with the user postgres.<ref>. A password for it is never just an example, even in a README.
+ */
+function isRealSupabaseProject(host: string, user: string): boolean {
+  const h = host.toLowerCase();
+  return (
+    /^(?:db\.)?[a-z]{20}\.supabase\.co$/.test(h) ||
+    (/^aws-\d+-[a-z0-9-]+\.pooler\.supabase\.com$/.test(h) && /^postgres\.[a-z]{20}$/.test(user))
+  );
+}
+
 /** VITE_DATABASE_URL=..., NEXT_PUBLIC_DB_URL: ... */
 const PUBLIC_ASSIGNMENT = new RegExp(String.raw`${PUBLIC_ENV_PREFIX}[A-Z0-9_]*['"]?\s*[=:]`);
 
@@ -83,15 +103,18 @@ function maskPassword(line: string, pw: string, index: number): string {
 
 function check(file: SourceFile, place: Place): Finding[] {
   const findings: Finding[] = [];
-  const example = isTestOrDoc(file.path);
+  const test = isTest(file.path);
+  const doc = isDoc(file.path);
   file.lines.forEach((line, i) => {
     if (line.length > 2000) return; // minified bundles
     const linePlace: Place =
       place !== 'browser' && PUBLIC_ASSIGNMENT.test(line) ? 'public-env' : place;
     for (const m of line.matchAll(DB_URL)) {
-      const [, scheme, , pw, host] = m as unknown as [string, string, string, string, string];
+      const [, scheme, user, pw, host] = m as unknown as [string, string, string, string, string];
       if (isPlaceholderPassword(pw) || isPlaceholderHost(host)) continue;
       const local = isLocalHost(host);
+      // Docs only drop to medium when the URL looks like an example.
+      const example = test || (doc && !isRealSupabaseProject(host, user) && looksLikeExample(pw));
       const pwIndex = (m.index ?? 0) + m[0].length - host.length - 1 - pw.length;
       findings.push({
         ruleId: ID,
@@ -107,6 +130,7 @@ function check(file: SourceFile, place: Place): Finding[] {
           runsIn: linePlace,
           ...(local && { local: 'true' }),
           ...(/\.supabase\.(?:co|com)$/i.test(host) && { supabase: 'true' }),
+          ...(doc && !local && !example && REAL_IN_DOCS),
           ...gitDetail(file),
         },
       });

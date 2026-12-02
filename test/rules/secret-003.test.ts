@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { secret003 } from '../../src/rules/secrets/secret-003-database-urls.js';
 import { scan } from '../../src/scanner.js';
+import { realisticValue } from '../helpers/realistic.js';
 import { runRule } from '../helpers/source.js';
 
 const PW = 'FAKE-TEST-pw-0000000000';
@@ -87,12 +88,59 @@ describe('SECRET-003 severity', () => {
     ).toBe('low');
   });
 
-  it.each(['test/db.test.ts', 'fixtures/db.ts', 'docs/SETUP.md', 'README.md'])(
-    'is medium in tests and docs: %s',
+  it.each(['test/db.test.ts', 'fixtures/db.ts'])('is medium in tests and fixtures: %s', (path) => {
+    expect(one(path, `postgres://u:${PW}@${SUPA_HOST}/db`).severity).toBe('medium');
+  });
+
+  it.each(['docs/SETUP.md', 'README.md'])(
+    'is critical in docs when the host is a real Supabase project: %s',
     (path) => {
-      expect(one(path, `postgres://u:${PW}@${SUPA_HOST}/db`).severity).toBe('medium');
+      const f = one(path, `postgres://postgres:${PW}@${SUPA_HOST}:5432/postgres`);
+      expect(f.severity).toBeUndefined(); // critical, the rule severity
+      expect(f.details?.realInDocs).toBe('true');
+      const pooler = one(
+        path,
+        `postgres://postgres.faketestrefabcdefghi:${PW}@${POOLER}:6543/postgres`,
+      );
+      expect(pooler.severity).toBeUndefined();
     },
   );
+
+  it('is medium in docs for another host when the password looks like an example', () => {
+    for (const pw of [PW, 'mypassword1', 'postgres', 'S3cret-demo-1']) {
+      expect(one('README.md', `mysql://app:${pw}@db.prod.fake-test.com/app`).severity).toBe(
+        'medium',
+      );
+    }
+  });
+
+  it('is critical in docs for another host when the password looks real', () => {
+    const f = one('README.md', `mysql://app:${realisticValue(24)}@db.prod.fake-test.com/app`);
+    expect(f.severity).toBeUndefined();
+    expect(f.details?.realInDocs).toBe('true');
+  });
+
+  it('a pooler URL whose user is not postgres.<ref> is not treated as a real project in docs', () => {
+    expect(one('README.md', `postgres://app:${PW}@${POOLER}:6543/postgres`).severity).toBe(
+      'medium',
+    );
+  });
+
+  it.each(['en', 'es'] as const)('explains a real-looking value in docs (%s)', (lang) => {
+    const fs = findings({
+      'README.md': `postgres://postgres:${PW}@${SUPA_HOST}/postgres`,
+      'test/db.test.ts': `postgres://u:${PW}@${SUPA_HOST}/db`,
+    });
+    const explain = secret003.text[lang].explain;
+    const text = typeof explain === 'function' ? explain(fs) : explain;
+    expect(text).toContain(
+      lang === 'en'
+        ? 'README.md: this is documentation, but the value does not look like an example'
+        : 'README.md: es documentación, pero el valor no parece un ejemplo',
+    );
+    expect(text).toMatch(/test\/db\.test\.ts: (It looks like an example|Parece un ejemplo)/);
+    expect(text).not.toMatch(/README\.md(, [^:]+)?: (It looks like an example|Parece un ejemplo)/);
+  });
 
   it('stays low (not medium) for a local host in tests', () => {
     expect(one('test/db.test.ts', `postgres://u:${PW}@localhost/db`).severity).toBe('low');

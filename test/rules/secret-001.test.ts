@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { secret001 } from '../../src/rules/secrets/secret-001-hardcoded-api-keys.js';
 import { scan } from '../../src/scanner.js';
+import { realisticValue } from '../helpers/realistic.js';
 import { runRule } from '../helpers/source.js';
 
 // Fake keys. The ones GitHub push protection is strict about are assembled at runtime
@@ -163,6 +164,23 @@ describe('SECRET-001 negative controls', () => {
 });
 
 describe('SECRET-001 in tests and docs', () => {
+  it('is critical in docs when the key does not look like an example', () => {
+    const key = `sk-proj-${realisticValue(48)}`;
+    const res = findings({
+      'README.md': `OPENAI_API_KEY=${key}`,
+      'test/ai.test.ts': `k = '${key}'`,
+    });
+    expect(res.map((f) => [f.file, f.severity, f.details?.realInDocs])).toEqual([
+      ['README.md', undefined, 'true'],
+      ['test/ai.test.ts', 'medium', undefined],
+    ]);
+    const explain = secret001.text.en.explain;
+    expect(typeof explain === 'function' && explain(res)).toContain(
+      'README.md: this is documentation, but the value does not look like an example',
+    );
+    expect(JSON.stringify(res)).not.toContain(key);
+  });
+
   const line = `const key = "${OPENAI_PROJ}";`;
 
   it.each([
