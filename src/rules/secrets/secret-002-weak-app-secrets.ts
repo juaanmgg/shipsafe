@@ -5,7 +5,7 @@ import { isNodeScript } from '../shared/client-files.js';
 import { isLocalHost } from '../shared/local-hosts.js';
 import { at, bullets, detail as d } from '../shared/prompt.js';
 import { gitDetail, withEnvGitNote } from '../shared/env-files.js';
-import { isTestOrDoc, PLACEHOLDER, withExampleNote } from '../shared/test-or-doc.js';
+import { isTest, isTestOrDoc, PLACEHOLDER, withExampleNote } from '../shared/test-or-doc.js';
 
 const ID = 'SECRET-002';
 
@@ -300,12 +300,53 @@ function isGuardedByStop(file: SourceFile, name: string): boolean {
   );
 }
 
+// ------------------------------------------------------------------ test values and real emails
+
+const TEST_WORD = 'test|fake|dummy|mock|example';
+/** "test-secret", "fake_jwt_key", "jwt-secret-for-tests"... but not "latest" or "contest". */
+const TEST_VALUE = new RegExp(
+  String.raw`^(?:${TEST_WORD})|(?:^|[^a-z])(?:${TEST_WORD})s?$|test[-_ ]?only`,
+);
+
+/** A value that says it is only for tests: starts or ends with test/fake/dummy/mock/example. */
+export function looksLikeTestValue(value: string): boolean {
+  return TEST_VALUE.test(value.toLowerCase().replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, ''));
+}
+
+/** A string literal that is exactly an email address. */
+const EMAIL_LITERAL = /(['"`])[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)\1/g;
+/** Reserved and local domains (RFC 2606 / 6761), used in examples and tests. */
+const EXAMPLE_EMAIL_DOMAIN =
+  /(?:^|\.)example\.(?:com|org|net)$|\.(?:test|local|localhost|example|invalid)$|^localhost$/i;
+const NEAR = 10;
+
+/**
+ * A real email (not an example domain) written in the ~10 lines around line `i`: a password next
+ * to it is probably a real account's. The email itself is never stored or printed.
+ */
+function hasRealEmailNear(lines: string[], i: number): boolean {
+  return lines
+    .slice(Math.max(0, i - NEAR), i + NEAR + 1)
+    .some(
+      (line) =>
+        !COMMENT.test(line) &&
+        [...line.matchAll(EMAIL_LITERAL)].some((m) => !EXAMPLE_EMAIL_DOMAIN.test(m[2]!)),
+    );
+}
+
 /**
  * weak (a public, well-known value) → critical; short or hardcoded → high. Tests and docs → medium:
- * probably an example, but a real secret there is exposed all the same. Files that only point to
- * the developer's machine: .env → medium, e2e tests and maintenance scripts → low.
+ * probably an example, but a real secret there is exposed all the same. Obvious test values in
+ * test files → low. Files that only point to the developer's machine: .env → medium, e2e tests and
+ * maintenance scripts → low.
  */
-function severityOf(path: string, s: Strength, local: 'script' | 'env' | false): Severity {
+function severityOf(
+  path: string,
+  value: string,
+  s: Strength,
+  local: 'script' | 'env' | false,
+): Severity {
+  if (isTest(path) && looksLikeTestValue(value)) return 'low';
   if (local === 'script') return 'low';
   if (local === 'env' || isTestOrDoc(path)) return 'medium';
   if (s === 'weak' && !isLocalComposeFile(path)) return 'critical';
@@ -338,12 +379,21 @@ function check(file: SourceFile, allFiles: SourceFile[]): Finding[] {
       if (example && PLACEHOLDER.test(m.value)) continue;
       if (m.fallback && isGuardedByStop(file, m.name)) continue;
       const s = strength(m.value);
+      let severity = severityOf(file.path, m.value, s, local);
+      // A password typed into a local script next to a real email is probably a real account's.
+      const realEmail =
+        severity === 'low' &&
+        local === 'script' &&
+        m.kind === 'password' &&
+        !(isTest(file.path) && looksLikeTestValue(m.value)) &&
+        hasRealEmailNear(file.lines, i);
+      if (realEmail) severity = 'medium';
       findings.push({
         ruleId: ID,
         file: file.path,
         line: i + 1,
         column: m.column,
-        severity: severityOf(file.path, s, local),
+        severity,
         evidence: maskValueAt(line, m.value, m.valueIndex),
         details: {
           name: m.name,
@@ -351,7 +401,8 @@ function check(file: SourceFile, allFiles: SourceFile[]): Finding[] {
           strength: s,
           length: String(m.value.length),
           fallback: String(m.fallback),
-          ...(local && { local: 'true' }),
+          ...(local && !realEmail && { local: 'true' }),
+          ...(realEmail && { nearRealEmail: 'true' }),
           ...gitDetail(file),
         },
       });

@@ -603,3 +603,67 @@ describe('SECRET-002 on the fixtures', () => {
     }
   });
 });
+
+describe('SECRET-002 obvious test values in test files', () => {
+  it.each([
+    ['src/server/turnstile.test.ts', 'secretKey: "test-only-fake-turnstile-secret",'],
+    ['tests/auth.test.ts', "const JWT_SECRET = 'test-jwt-secret';"],
+    ['src/__tests__/session.ts', "const SESSION_SECRET = 'fake_session_value_0000';"],
+    ['spec/auth.spec.js', "const JWT_SECRET = 'jwt-signing-key-for-mock';"],
+    ['tests/test_app.py', "SECRET_KEY = 'flask-key-mock'"],
+    ['e2e/login.spec.ts', "const JWT_SECRET = 'value-test_only-0000';"],
+  ])('reports %s as low', (path, code) => {
+    expect(one(path, code).severity).toBe('low');
+  });
+
+  it('keeps test files with values that do not say "test" at medium', () => {
+    expect(one('tests/auth.test.ts', "const JWT_SECRET = 'secret';").severity).toBe('medium');
+    expect(one('tests/auth.test.ts', "const JWT_SECRET = 'my-latest-secret';").severity).toBe(
+      'medium',
+    );
+  });
+
+  it('does not lower test values outside test files', () => {
+    expect(one('src/auth.ts', "const JWT_SECRET = 'test-secret';").severity).toBe('critical');
+    expect(one('README.md', 'JWT_SECRET=test-secret').severity).toBe('medium');
+  });
+});
+
+describe('SECRET-002 passwords next to a real email in local scripts', () => {
+  const script = (email: string) =>
+    `const url = 'http://localhost:54321';\nconst adminEmail = '${email}';\n` +
+    `const adminPassword = 'FakePw00';\n`;
+
+  it('reports the password as medium, without the "local" note', () => {
+    const f = one('scripts/update-admin.mjs', script('owner@myapp.com'));
+    expect(f.severity).toBe('medium');
+    expect(f.details).toMatchObject({ kind: 'password', nearRealEmail: 'true' });
+    expect(f.details?.local).toBeUndefined();
+    expect(JSON.stringify(f)).not.toContain('owner@myapp.com');
+  });
+
+  it.each([
+    'admin@example.com',
+    'admin@mail.example.org',
+    'admin@myapp.test',
+    'admin@box.local',
+    'admin@localhost.localhost',
+  ])('keeps it low next to an example email (%s)', (email) => {
+    expect(one('scripts/update-admin.mjs', script(email)).severity).toBe('low');
+  });
+
+  it('keeps it low when the email is far away, commented out or not a whole literal', () => {
+    const far = script('example@example.com') + '\n'.repeat(12) + "const to = 'owner@myapp.com';";
+    expect(one('scripts/update-admin.mjs', far).severity).toBe('low');
+    const commented = script('a@example.com') + "// const to = 'owner@myapp.com';";
+    expect(one('scripts/update-admin.mjs', commented).severity).toBe('low');
+    const notLiteral = script('a@example.com') + "const msg = 'write to owner@myapp.com';";
+    expect(one('scripts/update-admin.mjs', notLiteral).severity).toBe('low');
+  });
+
+  it('does not raise signing secrets in local scripts', () => {
+    const code =
+      "const url = 'http://localhost:54321';\nconst email = 'owner@myapp.com';\nconst JWT_SECRET = 'secret';";
+    expect(one('scripts/reset.mjs', code).severity).toBe('low');
+  });
+});
