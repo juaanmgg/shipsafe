@@ -1,5 +1,5 @@
 {
-  "name": "shipsafe",
+  "name": "supasafe",
   "version": "0.2.0",
   "description": "Local, offline security scanner for apps built with AI tools (Lovable, Bolt, Cursor, Claude, v0): finds exposed keys, Supabase service_role leaks and tables without RLS, and gives you a prompt to fix each one.",
   "keywords": [
@@ -12,18 +12,18 @@
     "cli",
     "sarif"
   ],
-  "homepage": "https://github.com/juaanmgg/shipsafe",
+  "homepage": "https://github.com/juaanmgg/supasafe",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/juaanmgg/shipsafe.git"
+    "url": "git+https://github.com/juaanmgg/supasafe.git"
   },
   "bugs": {
-    "url": "https://github.com/juaanmgg/shipsafe/issues"
+    "url": "https://github.com/juaanmgg/supasafe/issues"
   },
   "license": "MIT",
   "type": "module",
   "bin": {
-    "shipsafe": "dist/cli.js"
+    "supasafe": "dist/cli.js"
   },
   "files": [
     "dist/",

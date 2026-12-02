@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// Builds a corpus of public Lovable + Supabase apps for measuring shipsafe.
+// Builds a corpus of public Lovable + Supabase apps for measuring supasafe.
 //
 // Usage: node scripts/collect-lovable-corpus.mjs [outDir] [--target 300] [--seed 42] [--since 2026-01-01]
-//   outDir defaults to ~/shipsafe-corpus-lovable (keep it OUTSIDE the repo)
+//   outDir defaults to ~/supasafe-corpus-lovable (keep it OUTSIDE the repo)
 //
 // 1. GitHub code search for READMEs containing "Welcome to your Lovable project", sliced by
 //    README size to get past the 1000-results-per-query limit.
@@ -35,7 +35,7 @@ function parseArgs(argv) {
     else if (argv[i] === '--since') opts.since = argv[++i];
     else opts.positional.push(argv[i]);
   }
-  const [out = join(homedir(), 'shipsafe-corpus-lovable')] = opts.positional;
+  const [out = join(homedir(), 'supasafe-corpus-lovable')] = opts.positional;
   return { ...opts, out: resolve(out) };
 }
 

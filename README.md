@@ -1,17 +1,17 @@
-# shipsafe
+# supasafe
 
 **A free, local security check for apps built with AI tools (Lovable, Bolt, Cursor, Claude, v0…):
 it finds exposed keys, leaked Supabase admin keys and tables without Row Level Security, and
 gives you a prompt to fix each one.**
 
 ```sh
-npx shipsafe
+npx supasafe
 ```
 
 Real output on a small vulnerable Vite + Supabase app (shortened where marked `[…]`):
 
 ```
-shipsafe v0.2.0 · 13 files scanned in my-app
+supasafe v0.2.0 · 13 files scanned in my-app
 
   Score 25/100   4 critical · 1 high · 0 medium · 0 low
 
@@ -67,8 +67,8 @@ that only point to your own machine (localhost) are low. Full details are [below
 Run it in your project folder (requires Node.js 22 or newer), or point it at a folder:
 
 ```sh
-npx shipsafe
-npx shipsafe path/to/my-app
+npx supasafe
+npx supasafe path/to/my-app
 ```
 
 | Option                           | What it does                                                                        |
@@ -92,7 +92,7 @@ verified), the report says so right below the score. A 100/100 never hides what 
 
 ## Measured on real apps
 
-shipsafe 0.2.0 was run on two corpora of real apps. They were only read, never installed or
+supasafe 0.2.0 was run on two corpora of real apps. They were only read, never installed or
 run, no key was ever tested against a service, and apps are identified only by a hash.
 
 - **Lovable + Supabase:** 297 public GitHub repositories created with Lovable that use
@@ -120,15 +120,15 @@ findings in tests and docs, and low findings that only point to localhost).
 
 ## How it compares
 
-shipsafe is meant to sit next to the tools you may already use, not to replace them:
+supasafe is meant to sit next to the tools you may already use, not to replace them:
 
 - **Lovable's built-in security scan** looks at your live Supabase project, so it can see things
-  shipsafe cannot, such as RLS enabled from the dashboard. shipsafe looks at the code instead:
+  supasafe cannot, such as RLS enabled from the dashboard. supasafe looks at the code instead:
   keys and passwords in files, the admin key in the browser, and what your migrations do.
 - **AI security reviewers such as Codex Security** reason about your code with a model and can
   find logic bugs that fixed rules never will.
 
-What shipsafe adds:
+What supasafe adds:
 
 - **Local:** it runs on your machine; your code never leaves it.
 - **Free:** no account, no API key, no usage limits.
@@ -139,7 +139,7 @@ What shipsafe adds:
 
 ## Privacy: your code never leaves your computer
 
-- **No network:** shipsafe makes no network requests.
+- **No network:** supasafe makes no network requests.
 - **No telemetry:** it does not collect or send anything, not even usage statistics.
 - **Secrets always masked** (`sk-ant-****…a1b2`): in the terminal, in JSON, in SARIF and in the fix
   prompts. A full key is never printed.

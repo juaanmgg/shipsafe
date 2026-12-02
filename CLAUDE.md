@@ -1,9 +1,9 @@
 # Proyecto: escáner de seguridad para apps hechas con IA
 
-> Nombre: `shipsafe` (antes `vibescan`). Libre en npm el 2026-12-02; el repo de GitHub aún se llama `vibe-scan`.
+> Nombre: `supasafe` (libre en npm el 2026-12-02; los nombres anteriores están en `CHANGELOG.md`). npm rechazó un nombre anterior por parecerse demasiado a `ship-safe`, un proyecto existente: evitar nombres parecidos a otros paquetes.
 
 ## Qué es
-Una herramienta de línea de comandos (`npx shipsafe`) que analiza **la carpeta de un proyecto propio** y detecta los fallos de seguridad típicos de las apps generadas con IA (Claude, Lovable, Bolt, Cursor, v0...). Está pensada para personas que crean apps sin ser expertas en seguridad.
+Una herramienta de línea de comandos (`npx supasafe`) que analiza **la carpeta de un proyecto propio** y detecta los fallos de seguridad típicos de las apps generadas con IA (Claude, Lovable, Bolt, Cursor, v0...). Está pensada para personas que crean apps sin ser expertas en seguridad.
 
 ## Para quién
 Creadores independientes y "vibe coders". Muchos no saben qué es RLS ni un source map. Por eso cada hallazgo debe explicarse en lenguaje sencillo, sin jerga, y venir con una solución que puedan aplicar.
@@ -56,9 +56,9 @@ Creadores independientes y "vibe coders". Muchos no saben qué es RLS ni un sour
 ## Roadmap y medición
 > Solo documentado: nada de esto está implementado todavía.
 
-- **Benchmark "antes/después del arreglo":** recopilar commits públicos que arreglan una clave expuesta o activan RLS. Para cada uno, shipsafe debe **detectar** el fallo en el commit padre y **no detectar nada** de ese fallo en el commit del arreglo.
+- **Benchmark "antes/después del arreglo":** recopilar commits públicos que arreglan una clave expuesta o activan RLS. Para cada uno, supasafe debe **detectar** el fallo en el commit padre y **no detectar nada** de ese fallo en el commit del arreglo.
   - Medir las dos cosas: tasa de detección (padres detectados / total) y falsos positivos (arreglos en los que sigue saltando / total).
   - Indicar siempre el tamaño de la muestra junto a cada porcentaje (p. ej. "detecta 41/50 = 82 %").
-  - Igual que el corpus actual (`~/shipsafe-corpus`, ver `scripts/scan-corpus.mjs`): código ajeno tratado como datos no confiables, fuera del repo, solo se escanea, nunca se instala ni se ejecuta.
-- **Hook de pre-commit:** ejecutar `npm test` y shipsafe sobre su propio repo antes de cada commit, y bloquear el commit si fallan los tests o hay hallazgos critical/high. Los fixtures de `test/fixtures/` son vulnerables a propósito, así que habrá que excluirlos (p. ej. con un fichero de ignorados propio).
+  - Igual que el corpus actual (`~/supasafe-corpus`, ver `scripts/scan-corpus.mjs`): código ajeno tratado como datos no confiables, fuera del repo, solo se escanea, nunca se instala ni se ejecuta.
+- **Hook de pre-commit:** ejecutar `npm test` y supasafe sobre su propio repo antes de cada commit, y bloquear el commit si fallan los tests o hay hallazgos critical/high. Los fixtures de `test/fixtures/` son vulnerables a propósito, así que habrá que excluirlos (p. ej. con un fichero de ignorados propio).
 - **`--online` con OSV.dev:** consultar CVE de las dependencias (lockfiles) en OSV.dev. Solo con el flag explícito; por defecto, cero llamadas de red. Enviar únicamente nombres y versiones de paquetes, nunca código ni rutas del usuario.

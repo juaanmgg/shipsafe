@@ -3,12 +3,12 @@
 ## Reporting a vulnerability
 
 Please report vulnerabilities **privately**, through GitHub Security Advisories:
-<https://github.com/juaanmgg/shipsafe/security/advisories/new> (on the repository, **Security →
+<https://github.com/juaanmgg/supasafe/security/advisories/new> (on the repository, **Security →
 Report a vulnerability**). Do not open a public issue or pull request for a security problem.
 
 Please include:
 
-- the shipsafe version (`shipsafe --version`) and your Node.js version and operating system;
+- the supasafe version (`supasafe --version`) and your Node.js version and operating system;
 - what you did and what happened, ideally with a small project folder that reproduces it;
 - the impact you expect (for example, a secret shown in full).
 
@@ -25,9 +25,9 @@ Anything that breaks the guarantees below, for example:
 
 - a secret printed in full, or less masked than documented, in the terminal, JSON, SARIF or a
   fix prompt;
-- shipsafe making any network request, or sending any data anywhere;
-- shipsafe reading files outside the folder you scan, or writing anywhere;
-- shipsafe running code from the scanned project (scripts, hooks, binaries) instead of only
+- supasafe making any network request, or sending any data anywhere;
+- supasafe reading files outside the folder you scan, or writing anywhere;
+- supasafe running code from the scanned project (scripts, hooks, binaries) instead of only
   reading it.
 
 Missed detections and false positives are not vulnerabilities: please report them as regular
@@ -35,7 +35,7 @@ issues, without real secrets.
 
 ## Supported versions
 
-shipsafe is in early development (0.x). Only the **latest release** receives security fixes;
+supasafe is in early development (0.x). Only the **latest release** receives security fixes;
 please upgrade before reporting.
 
 | Version    | Supported |
@@ -45,7 +45,7 @@ please upgrade before reporting.
 
 ## Our commitment: nothing leaves your computer
 
-- shipsafe **makes no network requests** and has **no telemetry**. It does not send your code,
+- supasafe **makes no network requests** and has **no telemetry**. It does not send your code,
   file names, findings or any statistics anywhere.
 - It only reads the folder you point it at. To tell versioned `.env` files from local ones it runs
   `git ls-files` on your machine, which only reads the local git index.

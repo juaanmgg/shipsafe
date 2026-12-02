@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to shipsafe are documented here. The format follows
+All notable changes to supasafe are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [semantic versioning](https://semver.org/) (while in 0.x, a minor version may change behavior).
 
@@ -10,8 +10,8 @@ First version prepared for npm.
 
 ### Changed
 
-- **Renamed to shipsafe.** Version 0.1.0 was developed under the name `vibescan` and was never
-  published. Run it with `npx shipsafe`.
+- **Renamed to supasafe** (before `vibescan` and `shipsafe`, neither of them published). Run it
+  with `npx supasafe`.
 - **SUPA-001** now finds the `service_role` key (JWT or `sb_secret_`) in any file of the
   repository, not only in browser code: Edge Functions, server code, scripts, SQL (for example cron
   jobs), `.env` files and HTML pages. The explanation and the fix depend on where the key is
@@ -58,4 +58,4 @@ Never published (developed as `vibescan`).
 - Pretty and JSON reports in English and Spanish (`--lang es`), a 0–100 score, a ready-to-paste
   fix prompt per rule, secrets always masked, and exit code 1 on critical or high findings.
 
-[0.2.0]: https://github.com/juaanmgg/shipsafe/releases/tag/v0.2.0
+[0.2.0]: https://github.com/juaanmgg/supasafe/releases/tag/v0.2.0

@@ -1,6 +1,6 @@
 # Third-party notices
 
-shipsafe's own code is under the MIT license (see `LICENSE`). This repository also contains the
+supasafe's own code is under the MIT license (see `LICENSE`). This repository also contains the
 third-party file below. It is used only by the test suite and is **not** included in the npm
 package (`package.json` publishes only `dist/`).
 
