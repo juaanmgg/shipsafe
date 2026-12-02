@@ -7,7 +7,7 @@ export function makeProject(files: Record<string, string | Buffer>): {
   root: string;
   cleanup: () => void;
 } {
-  const root = mkdtempSync(join(tmpdir(), 'vibescan-test-'));
+  const root = mkdtempSync(join(tmpdir(), 'shipsafe-test-'));
   for (const [path, content] of Object.entries(files)) {
     const abs = join(root, path);
     mkdirSync(dirname(abs), { recursive: true });

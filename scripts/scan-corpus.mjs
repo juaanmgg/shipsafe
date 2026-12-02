@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Runs `vibescan --json` on every app of a corpus folder and writes a summary:
+// Runs `shipsafe --json` on every app of a corpus folder and writes a summary:
 // share of apps with findings, findings per rule, and a sample of findings to review by hand.
 //
 // Usage: npm run build && node scripts/scan-corpus.mjs [corpusDir] [outDir] [--sample 20] [--seed 42]
@@ -9,8 +9,8 @@
 //   --no-models skip the "by model" table (for corpora whose folder names are not model-N)
 //   --baseline  add a before/after comparison with a previous run
 //   --reviews   manual verdicts file for the precision section (default: scripts/corpus-reviews.json)
-//   corpusDir  folder whose sub-folders are apps (default: ~/vibescan-corpus/corpus/apps)
-//   outDir     where results go (default: ~/vibescan-corpus/results)
+//   corpusDir  folder whose sub-folders are apps (default: ~/shipsafe-corpus/corpus/apps)
+//   outDir     where results go (default: ~/shipsafe-corpus/results)
 //
 // The corpus is untrusted data: this script only reads it through the scanner.
 // It never installs, builds or runs anything from the apps.
@@ -49,8 +49,8 @@ function parseArgs(argv) {
     else opts.positional.push(argv[i]);
   }
   const [
-    corpus = join(homedir(), 'vibescan-corpus', 'corpus', 'apps'),
-    out = join(homedir(), 'vibescan-corpus', 'results'),
+    corpus = join(homedir(), 'shipsafe-corpus', 'corpus', 'apps'),
+    out = join(homedir(), 'shipsafe-corpus', 'results'),
   ] = opts.positional;
   return { ...opts, corpus: resolve(corpus), out: resolve(out) };
 }
@@ -412,7 +412,7 @@ async function main() {
 
   // ---- write summary.md
   const md = [];
-  md.push('# vibescan corpus run', '');
+  md.push('# shipsafe corpus run', '');
   md.push(`- Corpus: \`${opts.corpus}\``);
   md.push(
     `- Apps scanned: **${scanned}** of ${apps.length}${errors.length ? ` (${errors.length} errors)` : ''}`,
@@ -523,7 +523,7 @@ async function main() {
     md.push(
       `## Review sample (${sample.length} of ${sampleFrom.length} findings${opts.rule ? ` of ${opts.rule}` : ''}, seed ${opts.seed})`,
       '',
-      'Mark each one as a real issue or a false positive. Evidence is already masked by vibescan.',
+      'Mark each one as a real issue or a false positive. Evidence is already masked by shipsafe.',
       '',
       '| # | App | Rule | Location | Evidence | Details | Real? |',
       '| ---: | --- | --- | --- | --- | --- | --- |',

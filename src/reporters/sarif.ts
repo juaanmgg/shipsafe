@@ -1,4 +1,4 @@
-import { TOOL_NAME, VERSION } from '../meta.js';
+import { HOMEPAGE, TOOL_NAME, VERSION } from '../meta.js';
 import type { Lang, Severity } from '../types.js';
 import type { Report } from './report.js';
 
@@ -81,7 +81,15 @@ export function renderSarif(report: Report, lang: Lang): string {
     version: '2.1.0',
     runs: [
       {
-        tool: { driver: { name: TOOL_NAME, version: VERSION, semanticVersion: VERSION, rules } },
+        tool: {
+          driver: {
+            name: TOOL_NAME,
+            version: VERSION,
+            semanticVersion: VERSION,
+            ...(HOMEPAGE && { informationUri: HOMEPAGE }),
+            rules,
+          },
+        },
         // Columns are counted like JavaScript strings do.
         columnKind: 'utf16CodeUnits',
         invocations: [

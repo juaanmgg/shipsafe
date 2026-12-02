@@ -36,6 +36,12 @@ describe('SARIF output on the vulnerable fixture', () => {
     expectValidSarif(text);
   });
 
+  it('names the tool and links to its page', async () => {
+    const { sarif } = await sarifOf([VULNERABLE]);
+    expect(sarif.runs[0].tool.driver.name).toBe('shipsafe');
+    expect(sarif.runs[0].tool.driver.informationUri).toBe('https://github.com/juaanmgg/shipsafe');
+  });
+
   it('describes every rule with its id, severity and the fix in help', async () => {
     const { sarif } = await sarifOf([VULNERABLE]);
     const rules = sarif.runs[0].tool.driver.rules;

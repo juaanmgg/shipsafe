@@ -1,8 +1,8 @@
-# vibescan
+# shipsafe
 
 A security check for apps built with AI tools (Claude, Lovable, Bolt, Cursor, v0…).
 
-`vibescan` looks at **your own project folder** and finds the mistakes that AI-generated apps
+`shipsafe` looks at **your own project folder** and finds the mistakes that AI-generated apps
 make most often: API keys pasted into the code, the Supabase admin key shipped to the browser,
 database tables that anyone can read. Every finding comes with a plain-language explanation,
 step-by-step fix, and a **ready-to-paste prompt** you can give to Claude or Lovable so they
@@ -15,13 +15,13 @@ It is made for people who build apps without being security experts. No jargon n
 Run it in your project folder (requires Node.js 22 or newer):
 
 ```sh
-npx vibescan
+npx shipsafe
 ```
 
 Or point it at a folder:
 
 ```sh
-npx vibescan path/to/my-app
+npx shipsafe path/to/my-app
 ```
 
 | Option                           | What it does                                                                        |
@@ -41,7 +41,7 @@ use it in CI), `2` on errors such as a missing folder.
 ## Example output
 
 ```
-vibescan v0.1.0 · 13 files scanned in my-app
+shipsafe v0.1.0 · 13 files scanned in my-app
 
   Score 25/100   4 critical · 1 high · 0 medium · 0 low
 
@@ -90,7 +90,7 @@ verified), the report says so right below the score. A 100/100 never hides what 
 
 ## Your code never leaves your computer
 
-- `vibescan` runs entirely on your machine. It makes **no network requests** and has **no
+- `shipsafe` runs entirely on your machine. It makes **no network requests** and has **no
   telemetry**.
 - It only scans local folders you point it at. It does not scan websites or URLs.
 - Secrets are **always masked** (`sk-ant-****…a1b2`): in the terminal, in the JSON output and in
