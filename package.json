@@ -1,34 +1,17 @@
 {
   "name": "shipsafe",
-  "version": "0.1.0",
-  "description": "Local security scanner for apps built with AI tools (Claude, Lovable, Bolt, Cursor, v0...).",
-  "type": "module",
-  "bin": {
-    "shipsafe": "dist/cli.js"
-  },
-  "files": [
-    "dist"
-  ],
-  "engines": {
-    "node": ">=22"
-  },
-  "scripts": {
-    "build": "tsc -p tsconfig.build.json",
-    "test": "vitest run",
-    "test:watch": "vitest",
-    "lint": "eslint . && prettier --check .",
-    "format": "prettier --write .",
-    "typecheck": "tsc --noEmit",
-    "corpus": "npm run build && node scripts/scan-corpus.mjs"
-  },
+  "version": "0.2.0",
+  "description": "Local, offline security scanner for apps built with AI tools (Lovable, Bolt, Cursor, Claude, v0): finds exposed keys, Supabase service_role leaks and tables without RLS, and gives you a prompt to fix each one.",
   "keywords": [
     "security",
-    "scanner",
     "supabase",
     "secrets",
-    "cli"
+    "rls",
+    "vibe-coding",
+    "lovable",
+    "cli",
+    "sarif"
   ],
-  "license": "MIT",
   "homepage": "https://github.com/juaanmgg/shipsafe",
   "repository": {
     "type": "git",
@@ -36,6 +19,34 @@
   },
   "bugs": {
     "url": "https://github.com/juaanmgg/shipsafe/issues"
+  },
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "shipsafe": "dist/cli.js"
+  },
+  "files": [
+    "dist/",
+    "README.md",
+    "LICENSE",
+    "SECURITY.md"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "npm run clean && tsc -p tsconfig.build.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "lint": "eslint . && prettier --check .",
+    "format": "prettier --write .",
+    "typecheck": "tsc --noEmit",
+    "corpus": "npm run build && node scripts/scan-corpus.mjs",
+    "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
+    "prepublishOnly": "npm run lint && npm test && npm run build"
   },
   "dependencies": {
     "commander": "^15.1.0",
