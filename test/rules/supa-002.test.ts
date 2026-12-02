@@ -811,3 +811,44 @@ describe('SUPA-002 RLS enabled before "create table if not exists"', () => {
     ).toEqual([]);
   });
 });
+
+describe('SUPA-002 loose files and tables a migration drops', () => {
+  const LOOSE = 'supabase/old_schema.sql';
+
+  it('ignores a loose file table that a migration drops', () => {
+    expect(
+      tablesWithoutRls({
+        [M1]: 'drop table if exists public.orphan_a, orphan_b cascade;',
+        [LOOSE]: 'create table orphan_a (id int);\ncreate table orphan_b (id int);',
+      }),
+    ).toEqual([]);
+  });
+
+  it('still reports the other tables of the loose file', () => {
+    expect(
+      tablesWithoutRls({
+        [M1]: 'drop table if exists orphan_a cascade;',
+        [LOOSE]: 'create table orphan_a (id int);\ncreate table kept (id int);',
+      }),
+    ).toEqual([`public.kept ${LOOSE}:2`]);
+  });
+
+  it('a drop inside a loose file does not hide tables of other loose files', () => {
+    expect(
+      tablesWithoutRls({
+        [M1]: 'select 1;',
+        'supabase/a_cleanup.sql': 'drop table if exists scratch;',
+        'supabase/b_setup.sql': 'create table scratch (id int);',
+      }),
+    ).toEqual(['public.scratch supabase/b_setup.sql:1']);
+  });
+
+  it('keeps reporting a table a migration drops and creates again', () => {
+    expect(
+      tablesWithoutRls({
+        [M1]: 'drop table if exists t;\ncreate table t (id int);',
+        [LOOSE]: 'create table if not exists t (id int);',
+      }),
+    ).toEqual([`public.t ${M1}:2`]);
+  });
+});

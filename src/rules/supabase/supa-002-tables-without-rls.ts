@@ -143,16 +143,20 @@ function replay(migrations: SourceFile[], loose: SourceFile[]): Replay {
   // RLS changed on a table no migration has created yet: it was created outside the migrations
   // (e.g. in the dashboard). A later "create table if not exists" of it changes nothing.
   const rlsBeforeCreate = new Map<string, boolean>();
+  // Tables some migration drops. Loose files are replayed after the migrations, but a migration
+  // that drops a table (e.g. an orphan left by a loose file) shows the loose create is outdated.
+  const droppedByMigration = new Set<string>();
 
   for (const file of ordered) {
+    const isLoose = looseFiles.has(file.path);
     for (const e of eventsOf(file)) {
       const t = tables.get(e.key);
       if (e.kind === 'create') {
         // "create table if not exists" on an existing table changes nothing.
-        if (!t) {
+        if (!t && !(isLoose && droppedByMigration.has(e.key))) {
           tables.set(e.key, {
             name: e.name,
-            loose: looseFiles.has(file.path),
+            loose: isLoose,
             file: e.file,
             line: e.line,
             // A plain "create table" makes a new table, which starts without RLS.
@@ -167,6 +171,7 @@ function replay(migrations: SourceFile[], loose: SourceFile[]): Replay {
       } else if (e.kind === 'drop') {
         tables.delete(e.key);
         rlsBeforeCreate.delete(e.key);
+        if (!isLoose) droppedByMigration.add(e.key);
       } else if (e.kind === 'rename') {
         everCreated.add(e.to);
         const pending = rlsBeforeCreate.get(e.key);
