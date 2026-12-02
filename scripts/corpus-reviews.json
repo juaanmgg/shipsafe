@@ -7,6 +7,20 @@
       "truePositives": 20,
       "date": "2026-11-28",
       "sample": "20 random findings of SECRET-002 (seed 42) from the 500-app sample of harisec/vibe-coded-web-apps"
+    },
+    {
+      "ruleId": "SUPA-001",
+      "reviewed": 16,
+      "truePositives": 16,
+      "date": "2026-12-02",
+      "sample": "critical findings only: one per distinct service_role key among the SUPA-001 findings that were new in the Lovable + Supabase corpus (297 apps) after SUPA-001 started checking every file"
+    },
+    {
+      "ruleId": "SECRET-003",
+      "reviewed": 9,
+      "truePositives": 9,
+      "date": "2026-12-02",
+      "sample": "critical and medium findings of 20 random SECRET-003 findings (seed 43) from both corpora; the 11 low findings (local hosts) were also correct"
     }
   ]
 }
