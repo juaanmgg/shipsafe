@@ -628,3 +628,127 @@ describe('SUPA-002 on the fixtures', () => {
     expect(res.coverage).toEqual([]);
   });
 });
+
+describe('SUPA-002 RLS enabled in a loop of a DO block', () => {
+  const tables =
+    'create table alpha (id int);\ncreate table beta (id int);\ncreate table gamma (id int);\n';
+
+  it('accepts foreach over an array literal, with or without a schema in the format', () => {
+    for (const target of ['public.%I', '%I', '%I.%I']) {
+      const args = target === '%I.%I' ? "'public', t" : 't';
+      const sql =
+        tables +
+        `do $$ declare t text; begin\n` +
+        `  foreach t in array array['alpha', 'beta'] loop\n` +
+        `    execute format('alter table ${target} enable row level security', ${args});\n` +
+        `  end loop;\nend $$;`;
+      expect(tablesWithoutRls({ [M1]: sql }), target).toEqual([`public.gamma ${M1}:3`]);
+    }
+  });
+
+  it('accepts an upper-case ARRAY[...] with casts and a declared list variable', () => {
+    const literal =
+      tables +
+      `DO $$ DECLARE t TEXT; BEGIN\n  FOREACH t IN ARRAY ARRAY['alpha'::text, 'beta', 'gamma']::text[] LOOP\n` +
+      `    EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', t);\n  END LOOP;\nEND $$;`;
+    expect(tablesWithoutRls({ [M1]: literal })).toEqual([]);
+    const declared =
+      tables +
+      `do $$\ndeclare\n  names text[] := ARRAY['alpha', 'gamma'];\n  t text;\nbegin\n` +
+      `  foreach t in array names loop\n` +
+      `    execute format('alter table public.%I enable row level security;', t);\n` +
+      `  end loop;\nend $$;`;
+    expect(tablesWithoutRls({ [M1]: declared })).toEqual([`public.beta ${M1}:2`]);
+  });
+
+  it('accepts a loop over select * from (values ...) using rec.column', () => {
+    const sql =
+      tables +
+      `do $$ declare r record; begin\n` +
+      `  for r in select * from (values ('alpha', 'owner_id'), ('beta', 'user_id')) as v(table_name, owner_col) loop\n` +
+      `    execute format('alter table public.%I enable row level security', r.table_name);\n` +
+      `    execute format('create policy "own rows" on public.%I using (auth.uid() = %I)', r.table_name, r.owner_col);\n` +
+      `  end loop;\nend $$;`;
+    expect(tablesWithoutRls({ [M1]: sql })).toEqual([`public.gamma ${M1}:3`]);
+  });
+
+  it('accepts the loop in a later migration and with other statements in the loop', () => {
+    const loop =
+      `do $$ declare t text; begin\n  foreach t in array array['alpha', 'beta', 'gamma'] loop\n` +
+      `    execute format('drop policy if exists "read" on public.%I', t);\n` +
+      `    execute format('alter table public.%I enable row level security', t);\n` +
+      `  end loop;\nend $$;`;
+    expect(tablesWithoutRls({ [M1]: tables, [M2]: loop })).toEqual([]);
+  });
+
+  it('keeps reporting a table that is not in the list', () => {
+    const sql =
+      tables +
+      `do $$ declare t text; begin foreach t in array array['alpha'] loop\n` +
+      `  execute format('alter table public.%I enable row level security', t);\nend loop; end $$;`;
+    expect(tablesWithoutRls({ [M1]: sql })).toEqual([
+      `public.beta ${M1}:2`,
+      `public.gamma ${M1}:3`,
+    ]);
+  });
+
+  it('does not count a loop that only creates policies', () => {
+    const sql =
+      tables +
+      `do $$ declare t text; begin foreach t in array array['alpha', 'beta', 'gamma'] loop\n` +
+      `  execute format('create policy "read" on public.%I for select using (true)', t);\nend loop; end $$;`;
+    expect(tablesWithoutRls({ [M1]: sql })).toHaveLength(3);
+  });
+
+  it('a disable inside a later loop turns RLS off again', () => {
+    const loop = (action: string) =>
+      `do $$ declare t text; begin foreach t in array array['alpha', 'beta', 'gamma'] loop\n` +
+      `  execute format('alter table public.%I ${action} row level security', t);\nend loop; end $$;\n`;
+    expect(tablesWithoutRls({ [M1]: tables + loop('enable'), [M2]: loop('disable') })).toEqual([
+      `public.alpha ${M1}:1`,
+      `public.beta ${M1}:2`,
+      `public.gamma ${M1}:3`,
+    ]);
+  });
+
+  it('does not guess the tables of a loop over a query', () => {
+    const sql =
+      tables +
+      `do $$ declare r record; begin\n` +
+      `  for r in select tablename from pg_tables where schemaname = 'public' loop\n` +
+      `    execute format('alter table public.%I enable row level security', r.tablename);\n` +
+      `  end loop;\n` +
+      `  for r in select * from information_schema.tables loop\n` +
+      `    execute format('alter table public.%I enable row level security', r.table_name);\n` +
+      `  end loop;\nend $$;`;
+    expect(tablesWithoutRls({ [M1]: sql })).toHaveLength(3);
+  });
+
+  it('skips loops it cannot read safely', () => {
+    const cases = [
+      // a function body only runs when the function is called
+      `create function f() returns void language plpgsql as $$ declare t text; begin\n` +
+        `foreach t in array array['alpha'] loop execute format('alter table public.%I enable row level security', t); end loop; end $$;`,
+      // the execute is conditional
+      `do $$ declare t text; begin foreach t in array array['alpha'] loop\n` +
+        `if t <> 'x' then execute format('alter table public.%I enable row level security', t); end if; end loop; end $$;`,
+      // the format argument is not the loop variable
+      `do $$ declare t text; u text := 'beta'; begin foreach t in array array['alpha'] loop\n` +
+        `execute format('alter table public.%I enable row level security', u); end loop; end $$;`,
+      // the list is reassigned before the loop
+      `do $$ declare names text[] := array['alpha']; t text; begin names := array['zzz'];\n` +
+        `foreach t in array names loop execute format('alter table public.%I enable row level security', t); end loop; end $$;`,
+      // commented out
+      `do $$ declare t text; begin foreach t in array array['alpha'] loop\n` +
+        `-- execute format('alter table public.%I enable row level security', t);\nend loop; end $$;`,
+      // a schema-qualified element would become one quoted identifier
+      `do $$ declare t text; begin foreach t in array array['public.alpha'] loop\n` +
+        `execute format('alter table %I enable row level security', t); end loop; end $$;`,
+    ];
+    for (const loop of cases) {
+      expect(tablesWithoutRls({ [M1]: 'create table alpha (id int);\n' + loop }), loop).toEqual([
+        `public.alpha ${M1}:1`,
+      ]);
+    }
+  });
+});

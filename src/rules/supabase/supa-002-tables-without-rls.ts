@@ -1,6 +1,7 @@
 import type { Finding, Rule, SourceFile } from '../../types.js';
 import { usesSupabaseInBrowser } from '../shared/client-files.js';
 import { at, bullets } from '../shared/prompt.js';
+import { rlsInDoLoops } from './rls-loops.js';
 import { IDENT, QUALIFIED, inRanges, lineAt, parseQualified, prepareSql } from './sql.js';
 
 const ID = 'SUPA-002';
@@ -85,6 +86,8 @@ function eventsOf(file: SourceFile): Event[] {
       index: m.index,
     });
   }
+  // execute format('alter table public.%I enable row level security', t) in a DO loop.
+  for (const e of rlsInDoLoops(text, dollarRanges)) events.push({ kind: 'rls', ...e });
   for (const m of text.matchAll(RENAME)) {
     const from = keyOf(m[1]!);
     events.push({
