@@ -886,3 +886,75 @@ describe('SUPA-002 tables removed from a publication', () => {
     ).toEqual([`public.x ${M3}:1`]);
   });
 });
+
+describe('SUPA-002 with an event trigger that enables RLS on new tables', () => {
+  const FN = (
+    body = "execute format('alter table if exists %s enable row level security', c.id);",
+  ) =>
+    `create or replace function rls_auto_enable() returns event_trigger language plpgsql as $$\nbegin\n${body}\nend;\n$$;\n`;
+  const TRIGGER =
+    "create event trigger ensure_rls on ddl_command_end when tag in ('CREATE TABLE') execute function rls_auto_enable();\n";
+  // The quoting that pg_dump writes.
+  const DUMPED =
+    `CREATE OR REPLACE FUNCTION "public"."rls_auto_enable"() RETURNS "event_trigger"\n    LANGUAGE "plpgsql"\n` +
+    `    AS $_$\nBEGIN\n  EXECUTE format('alter table if exists %s enable row level security', cmd.object_identity);\nEND;\n$_$;\n` +
+    `CREATE EVENT TRIGGER "ensure_rls" ON "ddl_command_end" EXECUTE FUNCTION "public"."rls_auto_enable"();\n`;
+  const TABLE = 'create table public.t (id int);';
+  const run = (files: Record<string, string>) =>
+    runRule(supa002, { ...BROWSER_CLIENT, ...files }).findings;
+  const severities = (files: Record<string, string>) => run(files).map((f) => f.severity ?? 'high');
+
+  it.each<[string, Record<string, string>]>([
+    ['in a root export', { 'supabase_export.sql': DUMPED, [M1]: TABLE }],
+    ['in any other SQL file', { 'db/security.sql': FN() + TRIGGER, [M1]: TABLE }],
+    ['in a migration', { [M1]: FN() + TRIGGER, [M2]: TABLE }],
+    ['with the function in another file', { [M1]: FN(), [M2]: TRIGGER + TABLE }],
+    [
+      'dropped and created again',
+      { [M1]: `${FN()}drop event trigger if exists ensure_rls;\n${TRIGGER}${TABLE}` },
+    ],
+    ['and a table of a loose file', { [M1]: FN() + TRIGGER, 'supabase/setup.sql': TABLE }],
+  ])('is low: trigger %s', (_, files) => {
+    expect(severities(files)).toEqual(['low']);
+  });
+
+  it.each<[string, Record<string, string>]>([
+    ['the function does not enable RLS', { [M1]: FN('perform 1;') + TRIGGER + TABLE }],
+    [
+      'the function only mentions it in a comment',
+      { [M1]: FN('-- enable row level security') + TRIGGER + TABLE },
+    ],
+    ['no trigger calls the function', { [M1]: FN() + TABLE }],
+    ['the trigger is commented out', { [M1]: `${FN()}-- ${TRIGGER}${TABLE}` }],
+    [
+      'the trigger runs on another event',
+      { [M1]: FN() + TRIGGER.replace('ddl_command_end', 'sql_drop') + TABLE },
+    ],
+    [
+      'the trigger is dropped later',
+      { [M1]: FN() + TRIGGER + TABLE, [M2]: 'drop event trigger ensure_rls;' },
+    ],
+    [
+      'the trigger is disabled later',
+      { [M1]: FN() + TRIGGER + TABLE, [M2]: 'alter event trigger ensure_rls disable;' },
+    ],
+    ['the trigger is in a rollback', { 'supabase/rollbacks/a.sql': FN() + TRIGGER, [M1]: TABLE }],
+    [
+      'RLS is disabled on the table',
+      { [M1]: FN() + TRIGGER + TABLE, [M2]: 'alter table t disable row level security;' },
+    ],
+  ])('stays high when %s', (_, files) => {
+    expect(severities(files)).toEqual(['high']);
+  });
+
+  it.each([
+    ['en', /public\.t: your project has a database trigger/],
+    ['es', /public\.t: tu proyecto tiene un trigger/],
+  ] as const)('explains why it is low (%s)', (lang, note) => {
+    const explain = supa002.text[lang].explain;
+    const text = (sql: string) =>
+      typeof explain === 'string' ? explain : explain(run({ [M1]: sql }));
+    expect(text(FN() + TRIGGER + TABLE)).toMatch(note);
+    expect(text(TABLE)).not.toMatch(/trigger/);
+  });
+});
