@@ -958,3 +958,27 @@ describe('SUPA-002 with an event trigger that enables RLS on new tables', () => 
     expect(text(TABLE)).not.toMatch(/trigger/);
   });
 });
+
+describe('SUPA-002 schema dumps written by pg_dump', () => {
+  const RLS = 'ALTER TABLE public.themes ENABLE ROW LEVEL SECURITY;';
+  const MIGRATION = { [M1]: 'create table if not exists public.themes (id int);' };
+
+  it.each([
+    ['schema_only.sql', RLS],
+    ['schema-only.sql', RLS],
+    ['db.sql', `--\n-- PostgreSQL database dump\n--\n${RLS}`],
+    // "supabase db dump" removes the comments.
+    ['prod.sql', `SELECT pg_catalog.set_config('search_path', '', false);\n${RLS}`],
+  ])('accepts the RLS that %s shows in the root folder', (dump, sql) => {
+    expect(tablesWithoutRls({ ...MIGRATION, [dump]: sql })).toEqual([]);
+  });
+
+  it.each([
+    ['a root SQL file that is not a dump', 'fix_rls.sql', RLS],
+    ['a dump in a subfolder', 'docs/schema_only.sql', RLS],
+    ['a dump of the table without RLS', 'schema_only.sql', 'CREATE TABLE public.themes (id int);'],
+    ['a dump with RLS on another table', 'schema_only.sql', RLS.replace('themes', 'other')],
+  ])('still reports the table with %s', (_, path, sql) => {
+    expect(tablesWithoutRls({ ...MIGRATION, [path]: sql })).toEqual([`public.themes ${M1}:1`]);
+  });
+});

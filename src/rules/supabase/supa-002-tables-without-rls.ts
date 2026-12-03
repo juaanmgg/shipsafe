@@ -17,7 +17,10 @@ const BACKUP_DIR = /(?:^|\/)[^/]*backup[^/]*\//i;
 /** Loose SQL files right in supabase/ (RUN_ME.sql, setup.sql...), often pasted in the SQL editor. */
 const LOOSE_SQL = /(?:^|\/)supabase\/[^/]+\.sql$/;
 /** Schema dumps in the root folder: a snapshot of the real database. */
-const SCHEMA_DUMP = /^(?:supabase_export[^/]*|schema)\.sql$/i;
+const SCHEMA_DUMP = /^(?:supabase_export[^/]*|schema(?:[_-]only)?)\.sql$/i;
+const ROOT_SQL = /^[^/]+\.sql$/i;
+/** What pg_dump writes at the top; "supabase db dump" keeps only the second one. */
+const PG_DUMP = /^-- PostgreSQL database dump|\bpg_catalog\.set_config\('search_path'/m;
 
 /** Other tools' migrations (prisma/migrations, db/migrations...) belong to other databases. */
 export const isMigration = (path: string) =>
@@ -28,12 +31,12 @@ export const isMigration = (path: string) =>
 
 type Source = 'migration' | 'loose' | 'dump';
 
-function sourceOf(path: string): Source | undefined {
+function sourceOf({ path, content }: SourceFile): Source | undefined {
   if (!path.endsWith('.sql') || BACKUP_DIR.test(path) || NOT_A_MIGRATION.test(path))
     return undefined;
   if (isMigration(path)) return 'migration';
   if (LOOSE_SQL.test(path)) return 'loose';
-  if (SCHEMA_DUMP.test(path)) return 'dump';
+  if (SCHEMA_DUMP.test(path) || (ROOT_SQL.test(path) && PG_DUMP.test(content))) return 'dump';
   return undefined;
 }
 
@@ -361,12 +364,12 @@ export const supa002: Rule = {
   id: ID,
   severity: 'high', // loose SQL files in supabase/: medium; with a trigger that enables RLS: low
   category: 'supabase',
-  appliesTo: (file) => sourceOf(file.path) !== undefined,
+  appliesTo: (file) => sourceOf(file) !== undefined,
   check: ({ files, allFiles }) => {
     // RLS only matters when the browser talks to the database directly through the Supabase SDK.
     // Plain Postgres projects (Knex, Diesel, Prisma...) or server-only Supabase are not affected.
     if (!usesSupabaseInBrowser(allFiles)) return { findings: [] };
-    const of = (src: Source) => files.filter((f) => sourceOf(f.path) === src);
+    const of = (src: Source) => files.filter((f) => sourceOf(f) === src);
     const migrations = of('migration');
     const state = replay(migrations, of('loose'));
     const verified = rlsInDumps(of('dump'));
