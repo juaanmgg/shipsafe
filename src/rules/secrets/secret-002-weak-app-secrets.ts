@@ -273,9 +273,22 @@ export function pointsOnlyToLocalHosts(file: SourceFile): boolean {
   return real.length > 0 && real.every(isLocalHost);
 }
 
+const STARTS_SERVER =
+  /\b(?:express|fastify|createServer)\(|\bnew\s+(?:Hono|Koa|Elysia)\(|\.listen\(|\b(?:Deno|Bun)\.serve\(/i;
+
+/**
+ * server.js, index.js... in the root folder: no other file loads them, like a one-off script, but
+ * they are the app itself. Their localhost URLs (Swagger "servers", a startup log) say nothing
+ * about where they are deployed.
+ */
+const isRootServer = (file: SourceFile) =>
+  !file.path.includes('/') &&
+  file.lines.some((line) => !COMMENT.test(line) && STARTS_SERVER.test(line));
+
 /** End-to-end tests and maintenance scripts (scripts/, root-level Node scripts). */
 const isTestOrScript = (file: SourceFile, allFiles: SourceFile[]) =>
-  (isTestOrDoc(file.path) && !DOCS.test(file.path)) || isNodeScript(file, allFiles);
+  (isTestOrDoc(file.path) && !DOCS.test(file.path)) ||
+  (isNodeScript(file, allFiles) && !isRootServer(file));
 
 // ------------------------------------------------------------------ guards
 
