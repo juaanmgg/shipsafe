@@ -852,3 +852,37 @@ describe('SUPA-002 loose files and tables a migration drops', () => {
     ).toEqual([`public.t ${M1}:2`]);
   });
 });
+
+describe('SUPA-002 tables removed from a publication', () => {
+  const M3 = 'supabase/migrations/20240103000000_again.sql';
+  const WITH_RLS =
+    'create table public.x (id int);\nalter table public.x enable row level security;';
+  const AGAIN = 'create table if not exists public.x (id int);';
+
+  it.each([
+    'ALTER PUBLICATION supabase_realtime DROP TABLE public.x;',
+    'alter publication "supabase_realtime"\n  drop table only public.x;',
+    'do $$ begin alter publication supabase_realtime drop table public.x; end $$;',
+  ])('does not take it for a dropped table: %s', (sql) => {
+    expect(tablesWithoutRls({ [M1]: WITH_RLS, [M2]: sql, [M3]: AGAIN })).toEqual([]);
+  });
+
+  it('keeps reporting a table without RLS that is removed from realtime', () => {
+    expect(
+      tablesWithoutRls({
+        [M1]: 'create table public.x (id int);',
+        [M2]: 'alter publication supabase_realtime drop table public.x;',
+      }),
+    ).toEqual([`public.x ${M1}:1`]);
+  });
+
+  it('still follows a real drop table right after a publication change', () => {
+    expect(
+      tablesWithoutRls({
+        [M1]: WITH_RLS,
+        [M2]: 'alter publication supabase_realtime drop table public.x;\ndrop table public.x;',
+        [M3]: AGAIN,
+      }),
+    ).toEqual([`public.x ${M3}:1`]);
+  });
+});

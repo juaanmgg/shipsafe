@@ -63,7 +63,11 @@ const RENAME = new RegExp(
   String.raw`\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?(${QUALIFIED})\s+rename\s+to\s+(${IDENT})`,
   'gi',
 );
-const DROP = new RegExp(String.raw`\bdrop\s+table\s+(?:if\s+exists\s+)?([^;]+)`, 'gi');
+/** Not "alter publication supabase_realtime drop table x", which only turns realtime off for x. */
+const DROP = new RegExp(
+  String.raw`(?<!\balter\s+publication\s+${IDENT}\s+)\bdrop\s+table\s+(?:if\s+exists\s+)?([^;]+)`,
+  'gi',
+);
 
 function keyOf(raw: string): { key: string; schema: string; table: string } {
   const { schema, table } = parseQualified(raw);
