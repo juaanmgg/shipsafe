@@ -1,64 +1,71 @@
-# Proyecto: escáner de seguridad para apps hechas con IA
+# supasafe
 
-> Nombre: `supasafe` (libre en npm el 2026-12-02; los nombres anteriores están en `CHANGELOG.md`). npm rechazó un nombre anterior por parecerse demasiado a `ship-safe`, un proyecto existente: evitar nombres parecidos a otros paquetes.
+CLI local y open source (`npx supasafe`) que detecta los fallos de seguridad típicos de las apps hechas con IA (Claude Code, Cursor, Bolt, v0, Lovable), con foco en Supabase. Cada hallazgo trae una explicación sencilla, cómo arreglarlo y un `fixPrompt` listo para pegar en la herramienta de IA del usuario.
 
-## Qué es
-Una herramienta de línea de comandos (`npx supasafe`) que analiza **la carpeta de un proyecto propio** y detecta los fallos de seguridad típicos de las apps generadas con IA (Claude, Lovable, Bolt, Cursor, v0...). Está pensada para personas que crean apps sin ser expertas en seguridad.
-
-## Para quién
-Creadores independientes y "vibe coders". Muchos no saben qué es RLS ni un source map. Por eso cada hallazgo debe explicarse en lenguaje sencillo, sin jerga, y venir con una solución que puedan aplicar.
+- Repo público (MIT): github.com/juaanmgg/supasafe · npm: `supasafe` (ver versión en `package.json` y `CHANGELOG.md`).
+- Público: creadores independientes y "vibe coders" que no saben qué es RLS. Los textos van sin jerga.
+- Nombres anteriores: vibescan y shipsafe. npm rechaza nombres parecidos a paquetes existentes (p. ej. `ship-safe`).
 
 ## Principios que NO se negocian
-1. **Local primero:** el código del usuario nunca sale de su máquina. Sin telemetría. Sin llamadas de red por defecto (solo con un flag explícito, p. ej. `--online` para consultar vulnerabilidades de dependencias en OSV.dev).
-2. **Solo código propio:** la v1 analiza únicamente carpetas locales. NO implementar análisis de URLs o webs ajenas. Si más adelante se añade el análisis remoto, será solo tras verificar la propiedad del dominio.
-3. **Nunca mostrar un secreto completo:** enmascarar siempre (`sk-ant-****…a1b2`), también en JSON, logs y tests.
-4. **Pocos falsos positivos:** es mejor detectar menos cosas pero acertar. Cada regla tiene que tener tests con casos positivos Y negativos.
-5. **Las claves de los fixtures de test deben ser claramente falsas** (p. ej. `sk-ant-FAKE-TEST-0000…`) para que GitHub no las bloquee ni las marque.
+1. **Local primero:** el código del usuario nunca sale de su máquina. Sin telemetría y sin red por defecto (solo con un flag explícito como el futuro `--online`).
+2. **Solo código propio:** se analizan carpetas locales. Nada de escanear URLs o webs ajenas.
+3. **Nunca mostrar un secreto completo:** se enmascara siempre (`src/mask.ts`), también en `evidence`, JSON, SARIF, `fixPrompt`, logs y tests.
+4. **Pocos falsos positivos:** mejor detectar menos y acertar. Ante la duda, bajar la severidad o callar, y decir "probable" cuando no se puede verificar.
+5. **Fixtures claramente falsos** (`sk-ant-FAKE-TEST-0000…`) para que GitHub no los bloquee.
+6. **Dependencias mínimas:** cada dependencia de runtime nueva se justifica y se consulta antes.
 
-## Stack
-- TypeScript + Node 22+, distribuido por npm (`npx`).
-- CLI: `commander`. Colores: `picocolors`. Recorrido de ficheros: `fast-glob` respetando `.gitignore`.
-- Tests: `vitest`. Lint/format: `eslint` + `prettier`.
-- Dependencias mínimas: cada dependencia nueva hay que justificarla (una herramienta de seguridad con 300 dependencias da mala imagen).
+## Comandos
+- `npm test` (vitest) · `npm run typecheck` · `npm run lint` (eslint + prettier --check) · `npm run format`
+- `npm run build`: compila a `dist/` (el binario es `dist/cli.js`).
+- `npm run corpus -- <corpusDir> <outDir> --seed N [--per-rule] [--baseline <summary.json>]`: compila y escanea un corpus (ver abajo).
+- Antes de cada commit: `npm test`, `npm run typecheck` y `npm run lint` en verde.
 
 ## Arquitectura
-- `src/cli.ts`: punto de entrada y flags.
-- `src/scanner.ts`: recorre ficheros y ejecuta las reglas.
-- `src/rules/<categoria>/<regla>.ts`: **una regla por fichero**, todas con la misma interfaz:
-  - `id` (p. ej. `SUPA-001`), `title`, `severity` (critical/high/medium/low), `category`
-  - `check(context) => Finding[]`
-  - `explain`: qué pasa y por qué importa, en lenguaje sencillo
-  - `fix`: cómo arreglarlo
-  - `fixPrompt`: **un prompt listo para pegar en Claude/Lovable** que arregla el problema (función estrella)
-- `src/reporters/`: `pretty` (terminal), `json`, `markdown`.
-- `src/i18n/`: textos en `en` (por defecto) y `es` (`--lang es`).
-- `test/fixtures/`: proyectos de ejemplo vulnerables y limpios.
+- `src/cli.ts` (flags, commander) → `src/run.ts` → `src/scanner.ts` (ejecuta las reglas) usando `src/walker.ts` (fast-glob + `.gitignore`, sabe si git versiona cada fichero).
+- `src/types.ts`: la interfaz `Rule` manda. Puntos clave:
+  - `severity` de la regla es la **máxima**; cada `Finding.severity` puede ser menor, nunca mayor.
+  - `appliesTo(file)` filtra; `check(ctx)` devuelve `{ findings, coverage? }`. `CoverageNote` sirve para avisar de lo que no se pudo verificar (p. ej. tablas de `types.ts` sin migración).
+  - `text.en` / `text.es`: `title`, `explain`, `fix(findings)` y `fixPrompt(findings)`, que cubre todas las ubicaciones de la regla.
+- `src/rules/<categoria>/<id>-<nombre>.ts`: una regla por fichero, registrada en `src/rules/index.ts`.
+- `src/rules/shared/`: utilidades comunes (ficheros de test o docs, código cliente, hosts locales, `.env`, construcción de prompts). Reutilízalas antes de escribir heurísticas nuevas.
+- `src/rules/supabase/sql.ts` y `rls-loops.ts`: parseo de SQL de migraciones para SUPA-002.
+- `src/reporters/`: `pretty`, `json` y `sarif` (2.1.0, validado contra `test/schemas/`). `src/score.ts`: puntuación de 0 a 100.
+- `src/i18n/`: textos de la interfaz en `en` (por defecto) y `es` (`--lang es`).
 
-## Reglas de la v1
-- **Secretos:** claves de OpenAI, Anthropic, Stripe live, AWS, GitHub, Google, `service_role` de Supabase; `.env` no ignorado en `.gitignore`.
-- **Exposición en el frontend:** secretos en variables `VITE_*`, `NEXT_PUBLIC_*`, `REACT_APP_*` (se envían al navegador); `service_role` usado en código cliente.
-- **Supabase:** tablas en migraciones SQL sin `enable row level security`; políticas `using (true)` en tablas sensibles.
-- **Firebase:** reglas `allow read, write: if true`.
-- **Build:** `sourcemap: true` en producción; ficheros `.map` dentro de `dist/` o `build/`.
-- **Código peligroso:** `eval`, `dangerouslySetInnerHTML` con datos sin sanear, CORS `*` junto con credenciales.
+## Reglas actuales
+SECRET-001 (claves de API) · SECRET-002 (secretos de app débiles) · SECRET-003 (URLs de BD con contraseña) · SECRET-004 (claves privadas) · SUPA-001 (`service_role` expuesta) · SUPA-002 (tablas probablemente sin RLS en las migraciones).
 
-## Salida
-- Puntuación 0–100 y resumen por severidad.
-- Cada hallazgo: severidad, `fichero:línea`, explicación, solución y `fixPrompt`.
-- Código de salida distinto de 0 si hay hallazgos `critical`/`high` (para usarlo en CI más adelante).
+Convenciones de severidad que ya usan: en tests, fixtures y docs bajan a medium; un `.env` no versionado sin prefijo público, a low; lo que solo apunta a localhost, a medium o low. Un `.env` versionado significa que el secreto ya está expuesto y hay que rotarlo.
+
+Ideas sin implementar (no las des por hechas): Firebase `if true`, source maps en producción, `eval` / `dangerouslySetInnerHTML`, CORS `*` con credenciales, políticas `using (true)`.
+
+## Cambiar o añadir una regla
+1. Escribe primero un test con el caso real (positivo o negativo) en `test/rules/<id>.test.ts`. Usa `test/helpers/` (`tmp-project`, `source`, `realistic`).
+2. Cada cambio lleva tests positivos **y** negativos.
+3. Si cambia lo que detecta o su severidad, añade una entrada a `CHANGELOG.md` (en inglés, formato Keep a Changelog).
+4. Regla nueva: registrarla en `src/rules/index.ts`, con textos en `en` y `es`, y un `fixPrompt` que no contenga secretos.
+
+## Medición con el corpus
+- Corpus fuera del repo: `~/supasafe-corpus` (500 apps de Invicti) y `~/supasafe-corpus-lovable` (297 repos públicos de Lovable). Contienen **datos de terceros**: no los copies al repo ni los cites con nombres.
+- Código ajeno = datos no confiables: solo se escanea con el CLI. Nunca se instala, compila ni ejecuta nada del corpus.
+- Cada medición se guarda en su propia carpeta `results-<versión>[-fixN]` con una semilla nueva, para no ajustar las reglas a la muestra ya revisada. Las revisiones a mano son tablas `review-<regla>-seed<N>.md` con una columna de veredicto (TP/FP y si la severidad es correcta).
+- Las cifras públicas (README) cuentan **solo critical+high** y llevan siempre la muestra (p. ej. "16/16").
+
+## Divulgación responsable
+- Nunca probar si una clave encontrada funciona.
+- Nunca abrir issues públicas con detalles de una app vulnerable.
+- En público solo datos agregados y anónimos. Los ficheros `*.private.*` del corpus no salen de ahí.
+
+## Publicar una versión
+Subir la versión en `package.json`, mover las entradas de `CHANGELOG.md` a la nueva versión, actualizar las cifras del README, y luego `npm publish` (con `prepublishOnly`, que pasa lint, tests y build). Publicar lo hace Juan, no Claude.
 
 ## Forma de trabajar
-- Planifica antes de programar; trabaja en pasos pequeños y haz un commit por paso, con mensajes claros.
-- Cada regla nueva lleva tests. `npm test` debe pasar siempre antes de un commit.
-- Si algo es ambiguo o es una decisión de producto, pregunta en vez de suponer.
-- Código y comentarios en inglés; habla conmigo en español.
+- Planifica antes de programar. Trabaja en pasos pequeños, con un commit por paso (mensajes en inglés tipo `fix(rules): …`, `docs: …`, `chore(corpus): …`).
+- Si algo es una decisión de producto o es ambiguo, pregunta en vez de suponer.
+- Código, comentarios, commits y CHANGELOG en inglés; habla conmigo en español.
 
-## Roadmap y medición
-> Solo documentado: nada de esto está implementado todavía.
-
-- **Benchmark "antes/después del arreglo":** recopilar commits públicos que arreglan una clave expuesta o activan RLS. Para cada uno, supasafe debe **detectar** el fallo en el commit padre y **no detectar nada** de ese fallo en el commit del arreglo.
-  - Medir las dos cosas: tasa de detección (padres detectados / total) y falsos positivos (arreglos en los que sigue saltando / total).
-  - Indicar siempre el tamaño de la muestra junto a cada porcentaje (p. ej. "detecta 41/50 = 82 %").
-  - Igual que el corpus actual (`~/supasafe-corpus`, ver `scripts/scan-corpus.mjs`): código ajeno tratado como datos no confiables, fuera del repo, solo se escanea, nunca se instala ni se ejecuta.
-- **Hook de pre-commit:** ejecutar `npm test` y supasafe sobre su propio repo antes de cada commit, y bloquear el commit si fallan los tests o hay hallazgos critical/high. Los fixtures de `test/fixtures/` son vulnerables a propósito, así que habrá que excluirlos (p. ej. con un fichero de ignorados propio).
-- **`--online` con OSV.dev:** consultar CVE de las dependencias (lockfiles) en OSV.dev. Solo con el flag explícito; por defecto, cero llamadas de red. Enviar únicamente nombres y versiones de paquetes, nunca código ni rutas del usuario.
+## Roadmap (nada de esto está hecho)
+- GitHub Action y hook de pre-commit (excluyendo `test/fixtures/`, que son vulnerables a propósito).
+- `--online` con OSV.dev: solo con el flag, y enviando solo nombres y versiones de paquetes.
+- Benchmark de antes y después del arreglo: detectar el fallo en el commit padre y no en el del arreglo; medir la detección y los FP con la muestra indicada.
+- Quizá, lectura del historial de git.

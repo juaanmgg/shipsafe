@@ -1,6 +1,7 @@
 import type { Finding, Rule, SourceFile } from '../../types.js';
 import { usesSupabaseInBrowser } from '../shared/client-files.js';
 import { at, bullets } from '../shared/prompt.js';
+import { hasRlsEventTrigger } from './rls-event-trigger.js';
 import { rlsInDoLoops } from './rls-loops.js';
 import { IDENT, QUALIFIED, inRanges, lineAt, parseQualified, prepareSql } from './sql.js';
 
@@ -16,7 +17,10 @@ const BACKUP_DIR = /(?:^|\/)[^/]*backup[^/]*\//i;
 /** Loose SQL files right in supabase/ (RUN_ME.sql, setup.sql...), often pasted in the SQL editor. */
 const LOOSE_SQL = /(?:^|\/)supabase\/[^/]+\.sql$/;
 /** Schema dumps in the root folder: a snapshot of the real database. */
-const SCHEMA_DUMP = /^(?:supabase_export[^/]*|schema)\.sql$/i;
+const SCHEMA_DUMP = /^(?:supabase_export[^/]*|schema(?:[_-]only)?)\.sql$/i;
+const ROOT_SQL = /^[^/]+\.sql$/i;
+/** What pg_dump writes at the top; "supabase db dump" keeps only the second one. */
+const PG_DUMP = /^-- PostgreSQL database dump|\bpg_catalog\.set_config\('search_path'/m;
 
 /** Other tools' migrations (prisma/migrations, db/migrations...) belong to other databases. */
 export const isMigration = (path: string) =>
@@ -27,12 +31,12 @@ export const isMigration = (path: string) =>
 
 type Source = 'migration' | 'loose' | 'dump';
 
-function sourceOf(path: string): Source | undefined {
+function sourceOf({ path, content }: SourceFile): Source | undefined {
   if (!path.endsWith('.sql') || BACKUP_DIR.test(path) || NOT_A_MIGRATION.test(path))
     return undefined;
   if (isMigration(path)) return 'migration';
   if (LOOSE_SQL.test(path)) return 'loose';
-  if (SCHEMA_DUMP.test(path)) return 'dump';
+  if (SCHEMA_DUMP.test(path) || (ROOT_SQL.test(path) && PG_DUMP.test(content))) return 'dump';
   return undefined;
 }
 
@@ -63,7 +67,11 @@ const RENAME = new RegExp(
   String.raw`\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?(${QUALIFIED})\s+rename\s+to\s+(${IDENT})`,
   'gi',
 );
-const DROP = new RegExp(String.raw`\bdrop\s+table\s+(?:if\s+exists\s+)?([^;]+)`, 'gi');
+/** Not "alter publication supabase_realtime drop table x", which only turns realtime off for x. */
+const DROP = new RegExp(
+  String.raw`(?<!\balter\s+publication\s+${IDENT}\s+)\bdrop\s+table\s+(?:if\s+exists\s+)?([^;]+)`,
+  'gi',
+);
 
 function keyOf(raw: string): { key: string; schema: string; table: string } {
   const { schema, table } = parseQualified(raw);
@@ -123,6 +131,8 @@ interface TableState {
   file: string;
   line: number;
   rls: boolean;
+  /** RLS was turned off on purpose, with "disable row level security". */
+  disabled: boolean;
 }
 
 interface Replay {
@@ -161,13 +171,16 @@ function replay(migrations: SourceFile[], loose: SourceFile[]): Replay {
             line: e.line,
             // A plain "create table" makes a new table, which starts without RLS.
             rls: e.ifNotExists && rlsBeforeCreate.get(e.key) === true,
+            disabled: e.ifNotExists && rlsBeforeCreate.get(e.key) === false,
           });
           rlsBeforeCreate.delete(e.key);
         }
         everCreated.add(e.key);
       } else if (e.kind === 'rls') {
-        if (t) t.rls = e.enabled;
-        else rlsBeforeCreate.set(e.key, e.enabled);
+        if (t) {
+          t.rls = e.enabled;
+          t.disabled = !e.enabled;
+        } else rlsBeforeCreate.set(e.key, e.enabled);
       } else if (e.kind === 'drop') {
         tables.delete(e.key);
         rlsBeforeCreate.delete(e.key);
@@ -198,17 +211,25 @@ function rlsInDumps(dumps: SourceFile[]): Set<string> {
   return enabled;
 }
 
-function findingsOf({ tables }: Replay, verified: Set<string>): Finding[] {
+function findingsOf({ tables }: Replay, verified: Set<string>, autoRls: boolean): Finding[] {
   return [...tables.values()]
     .filter((t) => !t.rls && t.name.startsWith('public.') && !verified.has(t.name))
-    .map((t) => ({
-      ruleId: ID,
-      file: t.file,
-      line: t.line,
-      ...(t.loose && { severity: 'medium' as const }),
-      evidence: `create table ${t.name}`,
-      details: { table: t.name, ...(t.loose && { loose: 'true' }) },
-    }));
+    .map((t): Finding => {
+      const base = {
+        ruleId: ID,
+        file: t.file,
+        line: t.line,
+        evidence: `create table ${t.name}`,
+      };
+      // The trigger only acts when a table is created: it does not undo a later "disable".
+      if (autoRls && !t.disabled) {
+        return { ...base, severity: 'low', details: { table: t.name, autoRls: 'true' } };
+      }
+      if (t.loose) {
+        return { ...base, severity: 'medium', details: { table: t.name, loose: 'true' } };
+      }
+      return { ...base, details: { table: t.name } };
+    });
 }
 
 /** Types that Lovable (and `supabase gen types`) generate from the real database. */
@@ -323,20 +344,39 @@ function withLooseNote(explain: string, fs: Finding[], lang: 'en' | 'es'): strin
   return files.length === 0 ? explain : `${explain}\n${files.join(', ')}: ${LOOSE_NOTE[lang]}`;
 }
 
+const AUTO_RLS_NOTE = {
+  en:
+    'your project has a database trigger that turns RLS on by itself for every new table, so it is ' +
+    'probably protected. Tables created before that trigger are not: check it in the Supabase dashboard.',
+  es:
+    'tu proyecto tiene un trigger en la base de datos que activa el RLS solo en cada tabla nueva, así ' +
+    'que probablemente está protegida. Las tablas creadas antes de ese trigger no lo están: ' +
+    'compruébalo en el panel de Supabase.',
+};
+
+/** An event trigger probably enabled RLS on some tables: says so, naming them. */
+function withAutoRlsNote(explain: string, fs: Finding[], lang: 'en' | 'es'): string {
+  const tables = fs.filter((f) => f.details?.autoRls === 'true').map(table);
+  return tables.length === 0 ? explain : `${explain}\n${tables.join(', ')}: ${AUTO_RLS_NOTE[lang]}`;
+}
+
 export const supa002: Rule = {
   id: ID,
-  severity: 'high', // loose SQL files in supabase/: medium
+  severity: 'high', // loose SQL files in supabase/: medium; with a trigger that enables RLS: low
   category: 'supabase',
-  appliesTo: (file) => sourceOf(file.path) !== undefined,
+  appliesTo: (file) => sourceOf(file) !== undefined,
   check: ({ files, allFiles }) => {
     // RLS only matters when the browser talks to the database directly through the Supabase SDK.
     // Plain Postgres projects (Knex, Diesel, Prisma...) or server-only Supabase are not affected.
     if (!usesSupabaseInBrowser(allFiles)) return { findings: [] };
-    const of = (src: Source) => files.filter((f) => sourceOf(f.path) === src);
+    const of = (src: Source) => files.filter((f) => sourceOf(f) === src);
     const migrations = of('migration');
     const state = replay(migrations, of('loose'));
     const verified = rlsInDumps(of('dump'));
-    const findings = findingsOf(state, verified);
+    const autoRls = hasRlsEventTrigger(
+      allFiles.filter((f) => f.path.endsWith('.sql') && !NOT_A_MIGRATION.test(f.path)),
+    );
+    const findings = findingsOf(state, verified, autoRls);
     if (migrations.length === 0) {
       return { findings, coverage: [{ ruleId: ID, key: 'no-sql-migrations' }] };
     }
@@ -353,7 +393,7 @@ export const supa002: Rule = {
   text: {
     en: {
       title: 'Database table probably without Row Level Security',
-      explain: (fs) => withLooseNote(EXPLAIN_EN, fs, 'en'),
+      explain: (fs) => withAutoRlsNote(withLooseNote(EXPLAIN_EN, fs, 'en'), fs, 'en'),
       fix: () =>
         '1. Check it in the Supabase dashboard: open Table Editor, select the table and see whether it ' +
         'says RLS is enabled (or look at Authentication → Policies). ' +
@@ -382,7 +422,7 @@ export const supa002: Rule = {
     },
     es: {
       title: 'Tabla de la base de datos probablemente sin Row Level Security',
-      explain: (fs) => withLooseNote(EXPLAIN_ES, fs, 'es'),
+      explain: (fs) => withAutoRlsNote(withLooseNote(EXPLAIN_ES, fs, 'es'), fs, 'es'),
       fix: () =>
         '1. Compruébalo en el panel de Supabase: abre Table Editor, selecciona la tabla y mira si ' +
         'indica que el RLS está activado (o revisa Authentication → Policies). ' +

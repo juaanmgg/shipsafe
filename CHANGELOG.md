@@ -4,6 +4,31 @@ All notable changes to supasafe are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [semantic versioning](https://semver.org/) (while in 0.x, a minor version may change behavior).
 
+## [Unreleased]
+
+### Changed
+
+- **SUPA-002** reports a table as low, with an explanation, when the repository has an event trigger
+  that turns RLS on for every new table (such as Supabase's `ensure_rls` / `rls_auto_enable`).
+- **SECRET-001** and **SECRET-003** keep their severity in Markdown docs when the value does not
+  look like an example. A password for a real Supabase project is critical even in a README.
+- **SECRET-002**: in test files, values that say they are for tests (`test-secret`…) are low instead
+  of medium. A password next to a real email in a local maintenance script is medium instead of low.
+
+### Fixed
+
+- **SUPA-001** ignores made-up `service_role` JWTs: only tokens issued by Supabase, with a project
+  and a full-length signature, count.
+- **SUPA-002** has fewer false positives:
+  - It understands RLS enabled in a loop over a fixed list of tables inside a `DO` block.
+  - It remembers RLS enabled on a table before a `create table if not exists` of that table.
+  - It ignores tables of loose SQL files that a migration drops.
+  - `alter publication … drop table` no longer counts as dropping the table.
+  - It recognizes more schema dumps in the root folder (`schema_only.sql` and any `pg_dump` output)
+    as proof that a table has RLS.
+- **SECRET-002** no longer lowers a secret to low in a root-level server (`server.js`…) whose only
+  URLs are localhost, for example in its Swagger/OpenAPI docs.
+
 ## [0.2.0] - 2026-12-02
 
 First version prepared for npm.
@@ -58,4 +83,5 @@ Never published (developed as `vibescan`).
 - Pretty and JSON reports in English and Spanish (`--lang es`), a 0–100 score, a ready-to-paste
   fix prompt per rule, secrets always masked, and exit code 1 on critical or high findings.
 
+[Unreleased]: https://github.com/juaanmgg/supasafe/compare/v0.2.0...HEAD
 [0.2.0]: https://github.com/juaanmgg/supasafe/releases/tag/v0.2.0

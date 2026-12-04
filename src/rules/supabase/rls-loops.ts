@@ -22,7 +22,7 @@ export interface LoopRlsEvent {
 const WORD = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /** Blanks comments, keeping string literals and every character position. */
-function blankComments(body: string): string {
+export function blankComments(body: string): string {
   let out = '';
   let i = 0;
   while (i < body.length) {

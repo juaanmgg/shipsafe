@@ -667,3 +667,28 @@ describe('SECRET-002 passwords next to a real email in local scripts', () => {
     expect(one('scripts/reset.mjs', code).severity).toBe('low');
   });
 });
+
+describe('SECRET-002 servers in the root folder', () => {
+  const SWAGGER = "const docs = { openapi: '3.0.0', servers: [{ url: 'http://localhost:3000' }] };";
+  const VERIFY = "jwt.verify(token, 'secret', (err, user) => {});";
+
+  it.each([
+    ['server.js', `const app = express();\n${SWAGGER}\n${VERIFY}`],
+    ['index.mjs', `${SWAGGER}\n${VERIFY}\nhttp.createServer(handler);`],
+    ['app.ts', `${SWAGGER}\n${VERIFY}\nserver.listen(3000);`],
+    ['main.ts', `${VERIFY}\nDeno.serve(handler);\nconsole.log('http://localhost:8000');`],
+  ])('%s stays critical when its only URL is localhost', (path, code) => {
+    const f = one(path, code);
+    expect(f.severity).toBe('critical');
+    expect(f.details?.local).toBeUndefined();
+  });
+
+  it.each([
+    ['a root script that starts no server', 'check.mjs', `${SWAGGER}\n${VERIFY}`],
+    ['a commented-out server', 'check.mjs', `// app.listen(3000);\n${SWAGGER}\n${VERIFY}`],
+    ['a server in scripts/', 'scripts/mock.mjs', `${SWAGGER}\n${VERIFY}\napp.listen(3000);`],
+    ['a test that starts a server', 'e2e/api.test.ts', `${SWAGGER}\n${VERIFY}\napp.listen(3000);`],
+  ])('%s is still low', (_, path, code) => {
+    expect(one(path, code).severity).toBe('low');
+  });
+});

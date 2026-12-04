@@ -852,3 +852,133 @@ describe('SUPA-002 loose files and tables a migration drops', () => {
     ).toEqual([`public.t ${M1}:2`]);
   });
 });
+
+describe('SUPA-002 tables removed from a publication', () => {
+  const M3 = 'supabase/migrations/20240103000000_again.sql';
+  const WITH_RLS =
+    'create table public.x (id int);\nalter table public.x enable row level security;';
+  const AGAIN = 'create table if not exists public.x (id int);';
+
+  it.each([
+    'ALTER PUBLICATION supabase_realtime DROP TABLE public.x;',
+    'alter publication "supabase_realtime"\n  drop table only public.x;',
+    'do $$ begin alter publication supabase_realtime drop table public.x; end $$;',
+  ])('does not take it for a dropped table: %s', (sql) => {
+    expect(tablesWithoutRls({ [M1]: WITH_RLS, [M2]: sql, [M3]: AGAIN })).toEqual([]);
+  });
+
+  it('keeps reporting a table without RLS that is removed from realtime', () => {
+    expect(
+      tablesWithoutRls({
+        [M1]: 'create table public.x (id int);',
+        [M2]: 'alter publication supabase_realtime drop table public.x;',
+      }),
+    ).toEqual([`public.x ${M1}:1`]);
+  });
+
+  it('still follows a real drop table right after a publication change', () => {
+    expect(
+      tablesWithoutRls({
+        [M1]: WITH_RLS,
+        [M2]: 'alter publication supabase_realtime drop table public.x;\ndrop table public.x;',
+        [M3]: AGAIN,
+      }),
+    ).toEqual([`public.x ${M3}:1`]);
+  });
+});
+
+describe('SUPA-002 with an event trigger that enables RLS on new tables', () => {
+  const FN = (
+    body = "execute format('alter table if exists %s enable row level security', c.id);",
+  ) =>
+    `create or replace function rls_auto_enable() returns event_trigger language plpgsql as $$\nbegin\n${body}\nend;\n$$;\n`;
+  const TRIGGER =
+    "create event trigger ensure_rls on ddl_command_end when tag in ('CREATE TABLE') execute function rls_auto_enable();\n";
+  // The quoting that pg_dump writes.
+  const DUMPED =
+    `CREATE OR REPLACE FUNCTION "public"."rls_auto_enable"() RETURNS "event_trigger"\n    LANGUAGE "plpgsql"\n` +
+    `    AS $_$\nBEGIN\n  EXECUTE format('alter table if exists %s enable row level security', cmd.object_identity);\nEND;\n$_$;\n` +
+    `CREATE EVENT TRIGGER "ensure_rls" ON "ddl_command_end" EXECUTE FUNCTION "public"."rls_auto_enable"();\n`;
+  const TABLE = 'create table public.t (id int);';
+  const run = (files: Record<string, string>) =>
+    runRule(supa002, { ...BROWSER_CLIENT, ...files }).findings;
+  const severities = (files: Record<string, string>) => run(files).map((f) => f.severity ?? 'high');
+
+  it.each<[string, Record<string, string>]>([
+    ['in a root export', { 'supabase_export.sql': DUMPED, [M1]: TABLE }],
+    ['in any other SQL file', { 'db/security.sql': FN() + TRIGGER, [M1]: TABLE }],
+    ['in a migration', { [M1]: FN() + TRIGGER, [M2]: TABLE }],
+    ['with the function in another file', { [M1]: FN(), [M2]: TRIGGER + TABLE }],
+    [
+      'dropped and created again',
+      { [M1]: `${FN()}drop event trigger if exists ensure_rls;\n${TRIGGER}${TABLE}` },
+    ],
+    ['and a table of a loose file', { [M1]: FN() + TRIGGER, 'supabase/setup.sql': TABLE }],
+  ])('is low: trigger %s', (_, files) => {
+    expect(severities(files)).toEqual(['low']);
+  });
+
+  it.each<[string, Record<string, string>]>([
+    ['the function does not enable RLS', { [M1]: FN('perform 1;') + TRIGGER + TABLE }],
+    [
+      'the function only mentions it in a comment',
+      { [M1]: FN('-- enable row level security') + TRIGGER + TABLE },
+    ],
+    ['no trigger calls the function', { [M1]: FN() + TABLE }],
+    ['the trigger is commented out', { [M1]: `${FN()}-- ${TRIGGER}${TABLE}` }],
+    [
+      'the trigger runs on another event',
+      { [M1]: FN() + TRIGGER.replace('ddl_command_end', 'sql_drop') + TABLE },
+    ],
+    [
+      'the trigger is dropped later',
+      { [M1]: FN() + TRIGGER + TABLE, [M2]: 'drop event trigger ensure_rls;' },
+    ],
+    [
+      'the trigger is disabled later',
+      { [M1]: FN() + TRIGGER + TABLE, [M2]: 'alter event trigger ensure_rls disable;' },
+    ],
+    ['the trigger is in a rollback', { 'supabase/rollbacks/a.sql': FN() + TRIGGER, [M1]: TABLE }],
+    [
+      'RLS is disabled on the table',
+      { [M1]: FN() + TRIGGER + TABLE, [M2]: 'alter table t disable row level security;' },
+    ],
+  ])('stays high when %s', (_, files) => {
+    expect(severities(files)).toEqual(['high']);
+  });
+
+  it.each([
+    ['en', /public\.t: your project has a database trigger/],
+    ['es', /public\.t: tu proyecto tiene un trigger/],
+  ] as const)('explains why it is low (%s)', (lang, note) => {
+    const explain = supa002.text[lang].explain;
+    const text = (sql: string) =>
+      typeof explain === 'string' ? explain : explain(run({ [M1]: sql }));
+    expect(text(FN() + TRIGGER + TABLE)).toMatch(note);
+    expect(text(TABLE)).not.toMatch(/trigger/);
+  });
+});
+
+describe('SUPA-002 schema dumps written by pg_dump', () => {
+  const RLS = 'ALTER TABLE public.themes ENABLE ROW LEVEL SECURITY;';
+  const MIGRATION = { [M1]: 'create table if not exists public.themes (id int);' };
+
+  it.each([
+    ['schema_only.sql', RLS],
+    ['schema-only.sql', RLS],
+    ['db.sql', `--\n-- PostgreSQL database dump\n--\n${RLS}`],
+    // "supabase db dump" removes the comments.
+    ['prod.sql', `SELECT pg_catalog.set_config('search_path', '', false);\n${RLS}`],
+  ])('accepts the RLS that %s shows in the root folder', (dump, sql) => {
+    expect(tablesWithoutRls({ ...MIGRATION, [dump]: sql })).toEqual([]);
+  });
+
+  it.each([
+    ['a root SQL file that is not a dump', 'fix_rls.sql', RLS],
+    ['a dump in a subfolder', 'docs/schema_only.sql', RLS],
+    ['a dump of the table without RLS', 'schema_only.sql', 'CREATE TABLE public.themes (id int);'],
+    ['a dump with RLS on another table', 'schema_only.sql', RLS.replace('themes', 'other')],
+  ])('still reports the table with %s', (_, path, sql) => {
+    expect(tablesWithoutRls({ ...MIGRATION, [path]: sql })).toEqual([`public.themes ${M1}:1`]);
+  });
+});
