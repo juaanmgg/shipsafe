@@ -63,6 +63,9 @@ Subir la versión en `package.json`, mover las entradas de `CHANGELOG.md` a la n
 - Planifica antes de programar. Trabaja en pasos pequeños, con un commit por paso (mensajes en inglés tipo `fix(rules): …`, `docs: …`, `chore(corpus): …`).
 - Si algo es una decisión de producto o es ambiguo, pregunta en vez de suponer.
 - Código, comentarios, commits y CHANGELOG en inglés; habla conmigo en español.
+- **Ramas y PRs:** nunca se hace commit directo a `main`. Cada tarea va en su rama (`tipo/descripcion-corta`, p. ej. `fix/supa-002-do-loops`; las sesiones de Claude en la nube usan `claude/…`) y llega a `main` con un PR que rellena `.github/pull_request_template.md`. Un PR por tarea. Juan hace el merge.
+- **Definición de hecho:** una tarea está hecha cuando el CI está en verde (test, typecheck, lint y build), `CHANGELOG.md` tiene su entrada si cambia la detección o la salida, el PR está abierto con el resumen en español y, si aprendiste algo o Juan te corrigió, está apuntado en este fichero, en una skill o en `docs/decisions.md`.
+- **Dónde está el resto:** las decisiones pasadas y su porqué, en `docs/decisions.md` (añade una línea cuando se decida algo nuevo; no vuelvas a discutir lo que ya está ahí sin un motivo nuevo).
 
 ## Roadmap (nada de esto está hecho)
 - GitHub Action y hook de pre-commit (excluyendo `test/fixtures/`, que son vulnerables a propósito).
