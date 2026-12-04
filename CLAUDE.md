@@ -40,16 +40,14 @@ Convenciones de severidad que ya usan: en tests, fixtures y docs bajan a medium;
 Ideas sin implementar (no las des por hechas): Firebase `if true`, source maps en producción, `eval` / `dangerouslySetInnerHTML`, CORS `*` con credenciales, políticas `using (true)`.
 
 ## Cambiar o añadir una regla
-1. Escribe primero un test con el caso real (positivo o negativo) en `test/rules/<id>.test.ts`. Usa `test/helpers/` (`tmp-project`, `source`, `realistic`).
-2. Cada cambio lleva tests positivos **y** negativos.
-3. Si cambia lo que detecta o su severidad, añade una entrada a `CHANGELOG.md` (en inglés, formato Keep a Changelog).
-4. Regla nueva: registrarla en `src/rules/index.ts`, con textos en `en` y `es`, y un `fixPrompt` que no contenga secretos.
+Usa la skill `nueva-regla` (`.claude/skills/nueva-regla/SKILL.md`): test primero con positivos y negativos, textos en `en` y `es`, `fixPrompt` sin secretos, entrada en `CHANGELOG.md` si cambia la detección.
 
 ## Medición con el corpus
 - Corpus fuera del repo: `~/supasafe-corpus` (500 apps de Invicti) y `~/supasafe-corpus-lovable` (297 repos públicos de Lovable). Contienen **datos de terceros**: no los copies al repo ni los cites con nombres.
 - Código ajeno = datos no confiables: solo se escanea con el CLI. Nunca se instala, compila ni ejecuta nada del corpus.
 - Cada medición se guarda en su propia carpeta `results-<versión>[-fixN]` con una semilla nueva, para no ajustar las reglas a la muestra ya revisada. Las revisiones a mano son tablas `review-<regla>-seed<N>.md` con una columna de veredicto (TP/FP y si la severidad es correcta).
 - Las cifras públicas (README) cuentan **solo critical+high** y llevan siempre la muestra (p. ej. "16/16").
+- El procedimiento completo está en la skill `medir-corpus`. Se ejecuta siempre en el Mac de Juan, nunca en la nube.
 
 ## Divulgación responsable
 - Nunca probar si una clave encontrada funciona.
@@ -57,7 +55,7 @@ Ideas sin implementar (no las des por hechas): Firebase `if true`, source maps e
 - En público solo datos agregados y anónimos. Los ficheros `*.private.*` del corpus no salen de ahí.
 
 ## Publicar una versión
-Subir la versión en `package.json`, mover las entradas de `CHANGELOG.md` a la nueva versión, actualizar las cifras del README, y luego `npm publish` (con `prepublishOnly`, que pasa lint, tests y build). Publicar lo hace Juan, no Claude.
+Usa la skill `preparar-release`. Claude deja la versión lista en un PR; `npm publish` lo hace Juan, no Claude.
 
 ## Forma de trabajar
 - Planifica antes de programar. Trabaja en pasos pequeños, con un commit por paso (mensajes en inglés tipo `fix(rules): …`, `docs: …`, `chore(corpus): …`).
@@ -65,7 +63,7 @@ Subir la versión en `package.json`, mover las entradas de `CHANGELOG.md` a la n
 - Código, comentarios, commits y CHANGELOG en inglés; habla conmigo en español.
 - **Ramas y PRs:** nunca se hace commit directo a `main`. Cada tarea va en su rama (`tipo/descripcion-corta`, p. ej. `fix/supa-002-do-loops`; las sesiones de Claude en la nube usan `claude/…`) y llega a `main` con un PR que rellena `.github/pull_request_template.md`. Un PR por tarea. Juan hace el merge.
 - **Definición de hecho:** una tarea está hecha cuando el CI está en verde (test, typecheck, lint y build), `CHANGELOG.md` tiene su entrada si cambia la detección o la salida, el PR está abierto con el resumen en español y, si aprendiste algo o Juan te corrigió, está apuntado en este fichero, en una skill o en `docs/decisions.md`.
-- **Dónde está el resto:** las decisiones pasadas y su porqué, en `docs/decisions.md` (añade una línea cuando se decida algo nuevo; no vuelvas a discutir lo que ya está ahí sin un motivo nuevo).
+- **Dónde está el resto:** skills en `.claude/skills/` (`nueva-regla`, `medir-corpus`, `preparar-release`); las decisiones pasadas y su porqué, en `docs/decisions.md` (añade una línea cuando se decida algo nuevo; no vuelvas a discutir lo que ya está ahí sin un motivo nuevo).
 
 ## Roadmap (nada de esto está hecho)
 - GitHub Action y hook de pre-commit (excluyendo `test/fixtures/`, que son vulnerables a propósito).
